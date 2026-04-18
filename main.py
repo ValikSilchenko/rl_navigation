@@ -184,11 +184,10 @@ class AStarSolver:
         for i in range(rows):
             for j in range(cols):
                 if self.grid[i, j] == 0:
-                    for di, dj in [(-1, 0), (1, 0), (0, -1), (0, 1),
-                                   (-1, -1), (-1, 1), (1, -1), (1, 1)]:
+                    for di, dj in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
                         ni, nj = i + di, j + dj
                         if 0 <= ni < rows and 0 <= nj < cols and self.grid[ni, nj] == 0:
-                            weight = np.sqrt(di ** 2 + dj ** 2)
+                            weight = 1  # ортогональный шаг имеет вес 1
                             G.add_edge((i, j), (ni, nj), weight=weight)
 
         return G
@@ -232,11 +231,20 @@ class DWASolver:
 
             grid_pos = (int(x[1] - 0.5), int(x[0] - 0.5))
 
-            if (self.grid.shape[0] > grid_pos[0] >= 0 == self.grid[grid_pos] and
-                    0 <= grid_pos[1] < self.grid.shape[1]):
+            if (0 <= grid_pos[0] < self.grid.shape[0] and
+                0 <= grid_pos[1] < self.grid.shape[1] and
+                self.grid[grid_pos] == 0):
 
-                if grid_pos not in path:
-                    path.append(grid_pos)
+                if grid_pos != path[-1]:
+                    last = path[-1]
+                    dx = abs(grid_pos[0] - last[0])
+                    dy = abs(grid_pos[1] - last[1])
+                    # Разрешаем только ортогональные шаги
+                    if (dx + dy == 1) and (dx == 1 or dy == 1):
+                        path.append(grid_pos)
+                    else:
+                        # Недопустимый диагональный шаг – прерываем
+                        break
 
                 if grid_pos == self.goal:
                     break
@@ -350,7 +358,7 @@ class DWASolver:
 def train_model():
     env = PathFindingEnv()
 
-    model = PPO("MlpPolicy", env, verbose=1, device='cpu')
+    model = PPO("MlpPolicy", env, verbose=1)
 
     model.learn(total_timesteps=50000)
 
