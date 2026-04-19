@@ -98,6 +98,7 @@ def export_model(
                 do_constant_folding=True,
                 input_names=["observation"],
                 output_names=["action", "logits"],
+                dynamo=False,
                 dynamic_axes={
                     "observation": {0: "batch_size"},
                     "action": {0: "batch_size"},
@@ -138,17 +139,13 @@ def export_model(
                     print("[ONNX] onnxruntime not installed — skipping runtime test")
 
             result["onnx"] = onnx_path
-
-        except ImportError:
-            print("[ONNX] ERROR: 'onnx' package not installed. "
-                  "Install with: pip install onnx onnxruntime")
-        except Exception as e:
-            print(f"[ONNX] Export failed: {e}")
+        except Exception as err:
+            print(f"[ONNX] Export failed: {err}")
 
     if verbose:
         for fmt, path in result.items():
             status = path if path else "not exported"
-            print(f"  {fmt.upper():>8s}: {status}")
+            print(f"{fmt.upper()}: {status}")
 
     return result
 

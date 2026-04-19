@@ -1,4 +1,8 @@
 .idea
 
+__pycache___
 venv
 .python-version
+
+exported_models
+best_model
