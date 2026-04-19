@@ -57,7 +57,6 @@ class AStarSolver:
                 if not self._is_free(ni, nj):
                     continue
 
-                # Для диагональных — проверяем проходимость
                 if abs(di) + abs(dj) == 2:
                     if not self._is_free(ci + di, cj) or not self._is_free(ci, cj + dj):
                         continue
@@ -65,7 +64,6 @@ class AStarSolver:
                 else:
                     step_cost = self.resolution
 
-                # Вес: увеличиваем стоимость вблизи динамических
                 wx, wy = self._to_world(ni, nj)
                 dyn_penalty = 0.0
                 for dobs in self.obs_mgr.get_dynamic_obstacles():
@@ -108,7 +106,6 @@ class AStarSolver:
             path_grid.append(current)
         path_grid.reverse()
 
-        # Переводим в мировые координаты
         path = [start]
         for node in path_grid[1:-1]:
             path.append(self._to_world(node[0], node[1]))
@@ -239,19 +236,13 @@ class RRTNode:
     def __init__(self, x: float, y: float, parent: Optional[int] = None, cost: float = 0.0):
         self.x = x
         self.y = y
-        self.parent = parent  # индекс родителя в списке nodes
-        self.cost = cost      # стоимость пути от корня
+        self.parent = parent
+        self.cost = cost
 
 
 class RRTSolver:
     """
     RRT (Rapidly-exploring Random Tree) в непрерывном 2D евклидовом пространстве.
-
-    Особенности:
-    - Учёт статических и динамических препятствий при проверке рёбер.
-    - Зоны опасности вокруг динамических препятствий (увеличенный радиус проверки).
-    - Goal-biased сэмплирование (с вероятностью goal_bias выбираем цель).
-    - Постобработка: сглаживание пути (greedy shortcutting).
     """
 
     def __init__(self, obs_mgr: ObstacleManager, world_size: float,
@@ -274,25 +265,18 @@ class RRTSolver:
 
     def find_path(self, start: tuple[float, float],
                   goal: tuple[float, float]) -> list[tuple[float, float]]:
-        """
-        Строит RRT от start к goal.
-        Возвращает список точек [(x, y), ...] или [] если путь не найден.
-        """
         nodes: list[RRTNode] = [RRTNode(start[0], start[1], parent=None, cost=0.0)]
 
         for iteration in range(self.max_iter):
-            # ----- Сэмплирование -----
             if np.random.random() < self.goal_bias:
                 sample_x, sample_y = goal
             else:
                 sample_x = np.random.uniform(0, self.world_size)
                 sample_y = np.random.uniform(0, self.world_size)
 
-            # ----- Поиск ближайшего узла -----
             nearest_idx = self._nearest(nodes, sample_x, sample_y)
             nearest = nodes[nearest_idx]
 
-            # ----- Шаг в сторону сэмпла -----
             dx = sample_x - nearest.x
             dy = sample_y - nearest.y
             dist = math.sqrt(dx * dx + dy * dy)
@@ -306,29 +290,23 @@ class RRTSolver:
             new_x = nearest.x + dx
             new_y = nearest.y + dy
 
-            # ----- Проверка границ мира -----
             if new_x < 0 or new_x > self.world_size or new_y < 0 or new_y > self.world_size:
                 continue
 
-            # ----- Проверка коллизии ребра -----
             if not self._edge_free(nearest.x, nearest.y, new_x, new_y):
                 continue
 
-            # ----- Проверка близости к динамическим препятствиям -----
             if self._in_dynamic_danger(new_x, new_y):
                 continue
 
-            # ----- Добавляем узел -----
             step_cost = math.sqrt(dx * dx + dy * dy)
             new_cost = nearest.cost + step_cost
             new_node = RRTNode(new_x, new_y, parent=nearest_idx, cost=new_cost)
             new_idx = len(nodes)
             nodes.append(new_node)
 
-            # ----- Проверяем достижение цели -----
             dist_to_goal = math.sqrt((new_x - goal[0]) ** 2 + (new_y - goal[1]) ** 2)
             if dist_to_goal <= self.goal_threshold:
-                # Пробуем подключить напрямую к цели
                 if self._edge_free(new_x, new_y, goal[0], goal[1]):
                     goal_cost = new_cost + dist_to_goal
                     goal_node = RRTNode(goal[0], goal[1], parent=new_idx, cost=goal_cost)
@@ -338,11 +316,9 @@ class RRTSolver:
                     smoothed = self._smooth_path(raw_path)
                     return smoothed
 
-        # Не нашли путь — пытаемся подключиться к ближайшему к цели узлу
         return self._best_effort_path(nodes, goal)
 
     def _nearest(self, nodes: list[RRTNode], x: float, y: float) -> int:
-        """Находит индекс ближайшего узла."""
         best_idx = 0
         best_dist = float('inf')
         for i, node in enumerate(nodes):
@@ -353,29 +329,22 @@ class RRTSolver:
         return best_idx
 
     def _edge_free(self, x1: float, y1: float, x2: float, y2: float) -> bool:
-        """Проверяет свободность ребра с учётом радиуса агента."""
         return self.obs_mgr.segment_free(x1, y1, x2, y2, self.agent_radius)
 
     def _in_dynamic_danger(self, x: float, y: float) -> bool:
-        """Проверяет, находится ли точка в зоне опасности динамических препятствий."""
         for dyn_obs in self.obs_mgr.get_dynamic_obstacles():
-            # Текущая позиция
             d_now = dyn_obs.distance_to(x, y)
             if d_now < self.agent_radius + self.dynamic_safety_margin:
                 return True
-
-            # Предсказанные позиции (через 0.5, 1.0, 1.5 секунд)
             for t in [0.5, 1.0, 1.5]:
                 px, py = dyn_obs.predict_position(t)
                 pred_dist = math.sqrt((x - px) ** 2 + (y - py) ** 2)
                 effective_r = self.agent_radius + dyn_obs.get_effective_radius() + self.dynamic_safety_margin * 0.5
                 if pred_dist < effective_r:
                     return True
-
         return False
 
     def _extract_path(self, nodes: list[RRTNode]) -> list[tuple[float, float]]:
-        """Извлекает путь от последнего узла (цель) до корня."""
         path = []
         idx = len(nodes) - 1
         while idx is not None:
@@ -387,10 +356,8 @@ class RRTSolver:
 
     def _best_effort_path(self, nodes: list[RRTNode],
                           goal: tuple[float, float]) -> list[tuple[float, float]]:
-        """Если цель не достигнута, возвращаем путь к ближайшему узлу."""
         if len(nodes) <= 1:
             return []
-
         best_idx = 0
         best_dist = float('inf')
         for i, node in enumerate(nodes):
@@ -398,8 +365,6 @@ class RRTSolver:
             if d < best_dist:
                 best_dist = d
                 best_idx = i
-
-        # Извлекаем путь к лучшему узлу
         path = []
         idx = best_idx
         while idx is not None:
@@ -407,58 +372,37 @@ class RRTSolver:
             path.append((node.x, node.y))
             idx = node.parent
         path.reverse()
-
         if len(path) > 1:
             return self._smooth_path(path)
         return []
 
     def _smooth_path(self, path: list[tuple[float, float]]) -> list[tuple[float, float]]:
-        """
-        Greedy shortcutting: пытаемся соединить несмежные точки напрямую,
-        убирая лишние промежуточные.
-        """
         if len(path) <= 2:
             return path
-
         smoothed = list(path)
-
         for _ in range(self.smooth_iter):
             if len(smoothed) <= 2:
                 break
-
-            # Выбираем два случайных индекса
             i = np.random.randint(0, len(smoothed) - 2)
             j = np.random.randint(i + 2, len(smoothed))
-
             x1, y1 = smoothed[i]
             x2, y2 = smoothed[j]
-
-            # Проверяем, можно ли соединить напрямую
             if self._edge_free(x1, y1, x2, y2):
-                # Проверяем что прямой путь не проходит через зону динамических опасностей
                 mid_x, mid_y = (x1 + x2) / 2, (y1 + y2) / 2
                 if not self._in_dynamic_danger(mid_x, mid_y):
-                    # Удаляем промежуточные точки
                     smoothed = smoothed[:i + 1] + smoothed[j:]
-
         return smoothed
 
     def get_tree_edges(self, start: tuple[float, float],
                        goal: tuple[float, float]) -> list[tuple[tuple[float, float], tuple[float, float]]]:
-        """
-        Для визуализации: строит дерево и возвращает список рёбер.
-        (Использовать только при рендеринге, т.к. строит дерево заново.)
-        """
         nodes = [RRTNode(start[0], start[1])]
         edges = []
-
-        for _ in range(min(self.max_iter, 500)):  # ограничиваем для визуализации
+        for _ in range(min(self.max_iter, 500)):
             if np.random.random() < self.goal_bias:
                 sx, sy = goal
             else:
                 sx = np.random.uniform(0, self.world_size)
                 sy = np.random.uniform(0, self.world_size)
-
             ni = self._nearest(nodes, sx, sy)
             n = nodes[ni]
             dx, dy = sx - n.x, sy - n.y
@@ -474,6 +418,4 @@ class RRTSolver:
                     edges.append(((n.x, n.y), (nx_, ny_)))
                     if math.sqrt((nx_ - goal[0]) ** 2 + (ny_ - goal[1]) ** 2) < self.goal_threshold:
                         break
-
         return edges
-

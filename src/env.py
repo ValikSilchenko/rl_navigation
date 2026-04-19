@@ -1,3 +1,4 @@
+import logging
 import math
 import gymnasium as gym
 import numpy as np
@@ -9,6 +10,8 @@ from agent import AgentState
 from path_planners import AStarSolver, DWASolver, RRTSolver
 from obstacles import ObstacleManager
 from primitives import Circle
+
+logger = logging.getLogger(__name__)
 
 
 class PathFindingEnv(gym.Env):
@@ -28,16 +31,16 @@ class PathFindingEnv(gym.Env):
 
         self.obs_mgr = ObstacleManager(world_size, num_static, num_dynamic)
 
-        # 4 действия: A*, DWA, RRT, авто-выбор
+        # действия: A*, DWA, RRT, авто-выбор
         self.action_space = gym.spaces.Discrete(4)
+        self.agent = AgentState(radius=agent_radius)
 
-        # lidar + agent(5) + goal_rel(2) + dist(1) + algo_onehot(3) + time(1)
-        obs_dim = num_lidar_rays + 5 + 2 + 1 + 3 + 1
+        # sensors + agent params(5) + goal point(2) + path to dist(1) + algorithms(3) + time(1)
+        obs_dim = num_lidar_rays + self.agent.obs_params_count + 2 + 1 + 3 + 1
         self.observation_space = gym.spaces.Box(
             low=-1.0, high=1.0, shape=(obs_dim,), dtype=np.float32
         )
 
-        self.agent = AgentState(radius=agent_radius)
         self.start = (0.0, 0.0)
         self.goal = (0.0, 0.0)
         self.time_elapsed = 0.0
@@ -47,17 +50,18 @@ class PathFindingEnv(gym.Env):
         self.rrt_path_index = 0
 
     def reset(self, seed=None, options=None):
+        logger.debug("Reset env")
         super().reset(seed=seed)
-        margin = 1.0
-        self.start = (np.random.uniform(margin, self.world_size - margin),
-                      np.random.uniform(margin, self.world_size - margin))
-        self.goal = self.start
-        while math.sqrt((self.goal[0] - self.start[0]) ** 2 +
-                        (self.goal[1] - self.start[1]) ** 2) < self.world_size * 0.3:
-            self.goal = (np.random.uniform(margin, self.world_size - margin),
-                         np.random.uniform(margin, self.world_size - margin))
 
-        self.obs_mgr.generate(self.start, self.goal, self.agent_radius)
+        free_cells, maze_gen = self.obs_mgr.generate_maze(self.agent_radius)
+
+        self.start, self.goal = maze_gen.pick_start_goal(free_cells)
+
+        logger.debug("Checking points on reset")
+        while self.obs_mgr.check_collision(self.start[0], self.start[1], self.agent_radius) or \
+                self.obs_mgr.check_collision(self.goal[0], self.goal[1], self.agent_radius):
+            self.start, self.goal = maze_gen.pick_start_goal(free_cells)
+        logger.debug("Points are checked")
 
         self.agent = AgentState(
             x=self.start[0], y=self.start[1],
@@ -72,9 +76,10 @@ class PathFindingEnv(gym.Env):
         self.rrt_path_index = 0
 
         self.astar_solver = AStarSolver(self.obs_mgr, self.world_size,
-                                                  agent_radius=self.agent_radius)
+                                        resolution=0.3,
+                                        agent_radius=self.agent_radius)
         self.dwa_solver = DWASolver(self.obs_mgr, self.world_size,
-                                              self.agent_radius)
+                                    self.agent_radius)
         self.rrt_solver = RRTSolver(self.obs_mgr, self.world_size,
                                     agent_radius=self.agent_radius)
 
@@ -100,19 +105,18 @@ class PathFindingEnv(gym.Env):
         dist = math.sqrt((self.goal[0] - self.agent.x) ** 2 +
                          (self.goal[1] - self.agent.y) ** 2) / (self.world_size * math.sqrt(2))
 
-        algo = np.zeros(3, dtype=np.float32)
+        algs = np.zeros(3, dtype=np.float32)
         if 0 <= self.last_algorithm <= 2:
-            algo[self.last_algorithm] = 1.0
+            algs[self.last_algorithm] = 1.0
 
         time_rem = 1.0 - self.time_elapsed / self.max_episode_time
 
-        return np.concatenate([lidar, agent_state, [dx, dy, dist], algo, [time_rem]]).astype(np.float32)
+        return np.concatenate([lidar, agent_state, [dx, dy, dist], algs, [time_rem]]).astype(np.float32)
 
     def step(self, action):
         self.time_elapsed += self.dt
         self.obs_mgr.update_all(self.dt)
 
-        # Инвалидация кэшированного RRT-пути при смене алгоритма
         if action != 2:
             self.rrt_cached_path = []
             self.rrt_path_index = 0
@@ -127,10 +131,8 @@ class PathFindingEnv(gym.Env):
             v, omega = self._use_rrt()
             self.last_algorithm = 2
         else:
-            # Авто-выбор лучшего
             v, omega = self._use_auto()
 
-        # Применяем управление
         self.agent.theta += omega * self.dt
         new_x = self.agent.x + v * math.cos(self.agent.theta) * self.dt
         new_y = self.agent.y + v * math.sin(self.agent.theta) * self.dt
@@ -162,7 +164,7 @@ class PathFindingEnv(gym.Env):
             reward = 200.0 - self.time_elapsed * 2.0
             done = True
         elif collision:
-            reward = -5.0
+            reward = -50.0
         else:
             if len(self.path_history) >= 2:
                 prev = self.path_history[-2]
@@ -186,36 +188,34 @@ class PathFindingEnv(gym.Env):
         }
 
     def _use_astar(self) -> tuple[float, float]:
+        logger.debug("Using A-star")
         path = self.astar_solver.find_path((self.agent.x, self.agent.y), self.goal)
         if len(path) < 2:
+            logger.debug("A-star finished")
             return self._pure_pursuit(self.goal)
         target = self._look_ahead(path, 1.0)
+        logger.debug("A-star finished")
         return self._pure_pursuit(target)
 
     def _use_dwa(self) -> tuple[float, float]:
-        return self.dwa_solver.compute_velocity(self.agent, self.goal)
+        logger.debug("Using DWA")
+        res = self.dwa_solver.compute_velocity(self.agent, self.goal)
+        logger.debug("DWA finished")
+        return res
 
     def _use_rrt(self) -> tuple[float, float]:
-        """
-        RRT строит путь целиком, затем мы следуем по нему через pure pursuit.
-        Кэшируем путь и перестраиваем при:
-        - первом вызове
-        - отклонении от пути
-        - приближении к динамическому препятствию на пути
-        """
+        logger.debug("Using RRT")
         need_replan = False
 
         if not self.rrt_cached_path or self.rrt_path_index >= len(self.rrt_cached_path):
             need_replan = True
         else:
-            # Проверяем отклонение от текущей точки пути
             target = self.rrt_cached_path[self.rrt_path_index]
             deviation = math.sqrt((self.agent.x - target[0]) ** 2 +
                                   (self.agent.y - target[1]) ** 2)
             if deviation > 2.0:
                 need_replan = True
 
-            # Проверяем не заблокирован ли путь впереди динамическим препятствием
             if not need_replan and self.rrt_path_index + 1 < len(self.rrt_cached_path):
                 next_pt = self.rrt_cached_path[self.rrt_path_index + 1]
                 if not self.obs_mgr.segment_free(self.agent.x, self.agent.y,
@@ -230,9 +230,9 @@ class PathFindingEnv(gym.Env):
             self.rrt_path_index = 0
 
         if not self.rrt_cached_path or len(self.rrt_cached_path) < 2:
+            logger.debug("RRT finished")
             return self._pure_pursuit(self.goal)
 
-        # Продвигаем индекс если достигли текущей точки
         while self.rrt_path_index < len(self.rrt_cached_path) - 1:
             wp = self.rrt_cached_path[self.rrt_path_index]
             if math.sqrt((self.agent.x - wp[0]) ** 2 +
@@ -241,21 +241,18 @@ class PathFindingEnv(gym.Env):
             else:
                 break
 
-        # Look-ahead на кэшированном пути
         target = self._look_ahead(self.rrt_cached_path[self.rrt_path_index:], 1.5)
+        logger.debug("RRT finished")
         return self._pure_pursuit(target)
 
     def _use_auto(self) -> tuple[float, float]:
-        """Авто-выбор: запускает все три, выбирает лучший по предсказанному приближению к цели."""
         candidates = []
         for algo_fn, algo_id in [(self._use_astar, 0), (self._use_dwa, 1), (self._use_rrt, 2)]:
             v, w = algo_fn()
-            # Симулируем один шаг
             theta = self.agent.theta + w * self.dt
             nx_ = self.agent.x + v * math.cos(theta) * self.dt
             ny_ = self.agent.y + v * math.sin(theta) * self.dt
             d = math.sqrt((nx_ - self.goal[0]) ** 2 + (ny_ - self.goal[1]) ** 2)
-            # Штраф за коллизию
             if self.obs_mgr.check_collision(nx_, ny_, self.agent_radius):
                 d += 100.0
             candidates.append((d, v, w, algo_id))
@@ -298,7 +295,6 @@ class PathFindingEnv(gym.Env):
 
         from matplotlib.transforms import Affine2D
 
-        # Препятствия
         for obs in self.obs_mgr.obstacles:
             if isinstance(obs.shape, Circle):
                 color = 'black' if obs.is_static() else 'orangered'
@@ -313,36 +309,33 @@ class PathFindingEnv(gym.Env):
                         ax.plot(arr[:, 0], arr[:, 1], 'green', lw=0.8, alpha=1)
             else:
                 rs = obs.shape
-                color = 'dimgray' if obs.is_static() else 'orange'
-                alpha = 0.8 if obs.is_static() else 0.6
+                color = '#4a4a4a' if obs.is_static() else 'orange'
+                alpha = 0.9 if obs.is_static() else 0.6
                 rect = patches.Rectangle((rs.x, rs.y), rs.width, rs.height,
-                                         linewidth=1, edgecolor='black',
+                                         linewidth=0.5, edgecolor='#2a2a2a',
                                          facecolor=color, alpha=alpha)
-                t = Affine2D().rotate_around(rs.x + rs.width / 2,
-                                             rs.y + rs.height / 2,
-                                             rs.angle) + ax.transData
-                rect.set_transform(t)
+                if abs(rs.angle) > 1e-6:
+                    t = Affine2D().rotate_around(rs.x + rs.width / 2,
+                                                 rs.y + rs.height / 2,
+                                                 rs.angle) + ax.transData
+                    rect.set_transform(t)
                 ax.add_patch(rect)
 
-        # RRT кэшированный путь
         if self.rrt_cached_path and len(self.rrt_cached_path) > 1:
             rrt_arr = np.array(self.rrt_cached_path)
             ax.plot(rrt_arr[:, 0], rrt_arr[:, 1], 'g--', linewidth=1.5,
                     alpha=0.5, label='RRT plan')
             ax.scatter(rrt_arr[:, 0], rrt_arr[:, 1], c='green', s=15, alpha=0.5, zorder=8)
 
-        # Старт, цель
         ax.scatter(*self.start, c='lime', s=300, marker='o', zorder=10,
                    edgecolors='darkgreen', linewidths=2, label='Start')
         ax.scatter(*self.goal, c='red', s=400, marker='*', zorder=10,
                    edgecolors='darkred', linewidths=2, label='Goal')
 
-        # Путь агента
         if len(self.path_history) > 1:
             pa = np.array(self.path_history)
             ax.plot(pa[:, 0], pa[:, 1], 'b-', lw=2, alpha=0.7, label='Traveled path')
 
-        # Агент
         ac = plt.Circle((self.agent.x, self.agent.y), self.agent_radius,
                         color='blue', alpha=0.8, zorder=11)
         ax.add_patch(ac)
@@ -351,7 +344,6 @@ class PathFindingEnv(gym.Env):
                  al * math.cos(self.agent.theta), al * math.sin(self.agent.theta),
                  head_width=0.15, head_length=0.1, fc='cyan', ec='blue', zorder=12)
 
-        # Lidar
         for i in range(self.num_lidar_rays):
             angle = self.agent.theta + 2 * math.pi * i / self.num_lidar_rays
             d = self.obs_mgr.ray_cast(self.agent.x, self.agent.y, angle, self.lidar_range)
@@ -370,10 +362,10 @@ class PathFindingEnv(gym.Env):
                          (self.agent.y - self.goal[1]) ** 2)
         algo_names = {0: 'A*', 1: 'DWA', 2: 'RRT', -1: 'None'}
         ax.set_title(
-            f'Continuous 2D Path Finding\n'
+            f'Maze Navigation\n'
             f'Time: {self.time_elapsed:.1f}s | Dist: {dist:.2f} | '
             f'Last algo: {algo_names.get(self.last_algorithm, "Auto")} | '
-            f'Static: {self.obs_mgr.num_static} | Dynamic: {self.obs_mgr.num_dynamic}',
+            f'Walls: {len(self.obs_mgr.obstacles)}',
             fontsize=12
         )
         plt.tight_layout()

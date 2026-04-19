@@ -1,9 +1,10 @@
+import logging
 import math
 
 from stable_baselines3 import PPO
 
 from env import PathFindingEnv
-from utils import export_model
+from src.log import setup_logging
 
 MODEL_USE_DEVICE = 'cpu'
 
@@ -11,12 +12,10 @@ MODEL_USE_DEVICE = 'cpu'
 def train_model(total_timesteps: int = 50_000):
     env = PathFindingEnv(
         world_size=15.0,
-        num_static=40,
-        num_dynamic=15,
         num_lidar_rays=36,
         lidar_range=5.0,
         dt=0.2,
-        max_episode_time=60.0,
+        max_episode_time=90.0,
     )
 
     model = PPO(
@@ -39,10 +38,11 @@ def test_model(model, env=None):
     if env is None:
         env = PathFindingEnv(
             world_size=15.0,
-            num_static=8,
-            num_dynamic=4,
+            num_static=0,
+            num_dynamic=0,
             num_lidar_rays=36,
             lidar_range=5.0,
+            max_episode_time=90.0,
         )
 
     obs, _ = env.reset()
@@ -55,7 +55,7 @@ def test_model(model, env=None):
         total_reward += reward
 
     dist = math.sqrt((env.agent.x - env.goal[0]) ** 2 +
-                      (env.agent.y - env.goal[1]) ** 2)
+                     (env.agent.y - env.goal[1]) ** 2)
 
     print(f"\n{'=' * 50}")
     print(f"Episode finished:")
@@ -71,7 +71,6 @@ def test_model(model, env=None):
 
 
 if __name__ == "__main__":
-    model, _ = train_model(total_timesteps=1000)
+    setup_logging(level=logging.DEBUG)
+    model, _ = train_model(total_timesteps=2000)
     test_env = test_model(model)
-
-    export_model(model, verbose=True)
