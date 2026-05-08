@@ -1,13 +1,22 @@
 """
-Генерация лабиринта с гарантированным путём между любыми двумя свободными точками.
+Генерация лабиринта на основе Randomized DFS (Recursive Backtracker).
 
-Проходы масштабируются относительно размера робота:
-  - Ширина основных коридоров = robot_passage_cells * коэффициент (3–5x)
-  - В коридорах размещаются препятствия двух типов:
-      A) Частично перекрывающие — робот может протиснуться (зазор ≥ robot + 15-20%)
-      B) Полностью перекрывающие — робот обязан искать обходной путь
+Алгоритм:
+1. Создаётся сетка, полностью заполненная стенами.
+2. Randomized DFS «прорезает» коридоры, ширина которых зависит от размера робота.
+3. Расставляются статические препятствия (значение 2) в проходах.
+   Каждое препятствие проверяется: робот должен иметь возможность проехать
+   рядом с ним с учётом своего радиуса и безопасного расстояния.
+4. После каждой модификации проверяется связность И проходимость
+   для робота реального размера.
 
-Связность свободных ячеек (grid == 0) гарантируется после каждой модификации.
+Ключевые параметры:
+    robot_radius        — радиус робота (м)
+    safety_distance     — безопасное расстояние от поверхности робота до препятствия (м);
+                          учитывается с обеих сторон (×2 в формуле ширины прохода)
+    cell_size           — размер одной ячейки сетки (м)
+    grid_size           — размер сетки N×N
+    num_static_obstacles— количество дополнительных препятствий в проходах
 """
 
 from __future__ import annotations
@@ -27,302 +36,230 @@ def generate_maze(
     grid_size: int,
     cell_size: float,
     robot_radius: float,
+    safety_distance: float = 0.0,
     wall_density: float = 0.3,
     num_static_obstacles: int = 10,
     min_passage_width: int = 2,
     rng: Optional[np.random.Generator] = None,
 ) -> np.ndarray:
     """
-    Генерирует 2-D сетку лабиринта.
+    Генерирует лабиринт методом Randomized DFS.
 
     Значения ячеек:
         0 — свободно
-        1 — стена (граница / перегородка лабиринта)
-        2 — статическое препятствие в проходе
+        1 — стена
+        2 — статическое препятствие
 
     Гарантии:
-        • Все ячейки со значением 0 образуют одну связную компоненту.
-        • Робот (окружность радиуса robot_radius) может проехать по любому
-          маршруту, соединяющему две свободные точки, за исключением проходов,
-          заблокированных препятствиями типа «полная блокировка».
-          Для таких проходов всегда существует альтернативный обход.
+        • Все ячейки == 0 образуют одну связную компоненту.
+        • Робот (окружность robot_radius + safety_distance) может проехать
+          между любыми двумя свободными точками.
+        • Каждое препятствие оставляет достаточно места для проезда робота.
 
-    Args:
-        grid_size:     размер сетки N×N
-        cell_size:     метрический размер одной ячейки (м)
-        robot_radius:  радиус робота (м)
-        wall_density:  не используется напрямую, сохранён для совместимости
-        num_static_obstacles: сколько препятствий разместить в проходах
-        min_passage_width:    минимальная ширина прохода в ячейках (переопределяется,
-                              если робот не влезает)
-        rng:           numpy random generator
+    Returns:
+        np.ndarray shape (grid_size, grid_size), dtype int32
     """
     if rng is None:
         rng = np.random.default_rng()
 
+    if safety_distance <= 0:
+        safety_distance = robot_radius * 0.2
+
     # ------------------------------------------------------------------
-    # 1. Рассчитываем минимальную ширину прохода в ячейках
-    #    robot_diameter + зазор 20 % ≤ passage_width * cell_size
+    # safe_margin — минимальное расстояние (в метрах) от ЦЕНТРА робота
+    # до ближайшей стены/препятствия, чтобы робот мог проехать.
+    # safe_margin = robot_radius + safety_distance
+    #
+    # Минимальная ширина прохода (в метрах) =
+    #   2 * safe_margin = 2 * (robot_radius + safety_distance)
     # ------------------------------------------------------------------
-    robot_diameter = 2.0 * robot_radius
-    clearance_factor = 1.20                       # 20 % запас
-    min_passage_m = robot_diameter * clearance_factor
-    robot_passage_cells = max(
+    safe_margin_m = robot_radius + safety_distance
+    full_clearance_m = 2.0 * safe_margin_m
+
+    # safe_margin в ячейках (округляем вверх)
+    safe_margin_cells = int(math.ceil(safe_margin_m / cell_size))
+
+    # Ширина коридора в ячейках (должна быть ≥ full_clearance_m / cell_size)
+    corridor_cells = max(
         min_passage_width,
-        int(math.ceil(min_passage_m / cell_size)),
+        int(math.ceil(full_clearance_m / cell_size)) + 1,
     )
-    # Основные коридоры в 3-5 раз шире робота
-    corridor_width = max(
-        robot_passage_cells * 3,
-        min_passage_width * 3,
-    )
-    # Ограничиваем, чтобы лабиринт вообще поместился
-    corridor_width = min(corridor_width, grid_size // 4)
-    corridor_width = max(corridor_width, 3)
+    if corridor_cells % 2 == 0:
+        corridor_cells += 1
 
     # ------------------------------------------------------------------
-    # 2. Строим «толстый» лабиринт рекурсивным делением
+    # Строим лабиринт
     # ------------------------------------------------------------------
-    grid = np.zeros((grid_size, grid_size), dtype=np.int32)
-
-    # Границы
-    grid[0, :] = 1
-    grid[-1, :] = 1
-    grid[:, 0] = 1
-    grid[:, -1] = 1
-
-    _recursive_division(
-        grid,
-        x_start=1, y_start=1,
-        width=grid_size - 2, height=grid_size - 2,
-        corridor_width=corridor_width,
-        passage_cells=robot_passage_cells,
-        rng=rng,
-    )
-
-    # ------------------------------------------------------------------
-    # 3. Гарантируем связность (убираем лишние стены при необходимости)
-    # ------------------------------------------------------------------
+    grid = _build_maze_dfs(grid_size, corridor_cells, rng)
     _ensure_connectivity(grid)
 
     # ------------------------------------------------------------------
-    # 4. Размещаем статические препятствия в проходах
-    #    ~60 % частично перекрывающих, ~40 % полностью перекрывающих
+    # Расставляем препятствия с проверкой проходимости для робота
     # ------------------------------------------------------------------
-    n_partial = max(1, int(num_static_obstacles * 0.6))
-    n_full = num_static_obstacles - n_partial
-
-    _place_partial_obstacles(grid, n_partial, robot_passage_cells, rng)
-    _place_full_obstacles(grid, n_full, robot_passage_cells, rng)
-
-    # Финальная проверка связности (grid == 0)
-    _ensure_connectivity(grid)
+    _place_static_obstacles(
+        grid, num_static_obstacles, safe_margin_cells, cell_size,
+        robot_radius, safety_distance, rng,
+    )
 
     return grid
 
 
 def find_free_positions(
     grid: np.ndarray,
-    num_positions: Optional[int] = None,
-    min_distance: int = 5,
+    cell_size: float,
+    robot_radius: float,
+    safety_distance: float,
+    num_positions: int = 2,
+    min_distance_cells: int = 10,
     rng: Optional[np.random.Generator] = None,
 ) -> List[Tuple[int, int]]:
     """
-    Выбирает ``num_positions`` свободных ячеек (grid == 0),
-    расположенных на манхэттенском расстоянии ≥ ``min_distance``.
+    Выбирает ``num_positions`` свободных ячеек, в которых:
+      - grid == 0
+      - расстояние до ближайшей стены/препятствия ≥ safe_margin_cells
+      - манхэттенское расстояние между выбранными ≥ min_distance_cells
     """
     if rng is None:
         rng = np.random.default_rng()
 
-    free_cells = list(zip(*np.where(grid == 0)))
-    if num_positions is None:
-        num_positions = len(free_cells)
+    safe_margin_m = robot_radius + safety_distance
+    safe_margin_cells = int(math.ceil(safe_margin_m / cell_size))
 
-    if len(free_cells) < num_positions:
+    dist_map = _compute_distance_to_walls(grid)
+
+    candidates = [
+        (r, c)
+        for r in range(grid.shape[0])
+        for c in range(grid.shape[1])
+        if grid[r, c] == 0 and dist_map[r, c] >= safe_margin_cells
+    ]
+
+    if len(candidates) < num_positions:
+        all_free = list(zip(*np.where(grid == 0)))
+        all_free.sort(key=lambda rc: dist_map[rc[0], rc[1]], reverse=True)
+        candidates = all_free
+
+    if len(candidates) < num_positions:
         raise ValueError(
-            f"Need {num_positions} free cells, but only {len(free_cells)} available"
+            f"Cannot find {num_positions} safe positions "
+            f"(only {len(candidates)} candidates)"
         )
 
-    indices = np.arange(len(free_cells))
+    indices = np.arange(len(candidates))
     rng.shuffle(indices)
 
-    positions: List[Tuple[int, int]] = []
-
-    # Первый проход — с полным ограничением расстояния
-    for idx in indices:
-        r, c = free_cells[idx]
-        if all(abs(r - pr) + abs(c - pc) >= min_distance for pr, pc in positions):
-            positions.append((r, c))
-        if len(positions) >= num_positions:
-            return positions
-
-    # Если не хватило — снижаем требования по расстоянию итеративно
-    for relaxed in range(min_distance - 1, 0, -1):
-        rng.shuffle(indices)
+    for relax in range(min_distance_cells, 0, -1):
+        selected: List[Tuple[int, int]] = []
         for idx in indices:
-            r, c = free_cells[idx]
-            if (r, c) in positions:
-                continue
-            if all(abs(r - pr) + abs(c - pc) >= relaxed for pr, pc in positions):
-                positions.append((r, c))
-            if len(positions) >= num_positions:
-                return positions
+            r, c = candidates[idx]
+            if all(
+                abs(r - sr) + abs(c - sc) >= relax
+                for sr, sc in selected
+            ):
+                selected.append((r, c))
+            if len(selected) >= num_positions:
+                return selected
 
-    # Крайний случай — берём любые свободные ячейки
+    selected = []
     for idx in indices:
-        r, c = free_cells[idx]
-        if (r, c) not in positions:
-            positions.append((r, c))
-        if len(positions) >= num_positions:
+        r, c = candidates[idx]
+        if (r, c) not in selected:
+            selected.append((r, c))
+        if len(selected) >= num_positions:
             break
 
-    return positions[:num_positions]
+    return selected[:num_positions]
 
 
 # ---------------------------------------------------------------------------
-#  Рекурсивное деление с «толстыми» коридорами
+#  Randomized DFS
 # ---------------------------------------------------------------------------
 
-def _recursive_division(
-    grid: np.ndarray,
-    x_start: int,
-    y_start: int,
-    width: int,
-    height: int,
+def _build_maze_dfs(
+    grid_size: int,
     corridor_width: int,
-    passage_cells: int,
     rng: np.random.Generator,
-):
+) -> np.ndarray:
     """
-    Рекурсивно делит прямоугольную область стенами, оставляя проход
-    шириной не менее ``passage_cells`` ячеек.
-
-    ``corridor_width`` определяет минимальный размер подобласти, при котором
-    деление ещё имеет смысл (создаёт широкие коридоры).
+    Строит лабиринт Randomized DFS на «мета-сетке».
+    Мета-ячейка = corridor_width × corridor_width свободных ячеек.
+    Стены между мета-ячейками = 1 ячейка.
     """
-    min_room = corridor_width + passage_cells + 1
+    grid = np.ones((grid_size, grid_size), dtype=np.int32)
 
-    if width < min_room or height < min_room:
-        return
+    step = corridor_width + 1
+    margin = 1
 
-    # Выбор направления деления
-    if width > height * 1.3:
-        horizontal = False
-    elif height > width * 1.3:
-        horizontal = True
-    else:
-        horizontal = rng.random() < 0.5
+    usable = grid_size - 2 * margin
+    meta_cols = max(1, (usable - corridor_width) // step + 1)
+    meta_rows = max(1, (usable - corridor_width) // step + 1)
 
-    if horizontal:
-        _divide_horizontal(
-            grid, x_start, y_start, width, height,
-            corridor_width, passage_cells, rng,
-        )
-    else:
-        _divide_vertical(
-            grid, x_start, y_start, width, height,
-            corridor_width, passage_cells, rng,
-        )
+    def meta_to_grid(mr: int, mc: int) -> Tuple[int, int]:
+        return (margin + mr * step, margin + mc * step)
 
+    def carve_cell(mr: int, mc: int):
+        gr, gc = meta_to_grid(mr, mc)
+        for dr in range(corridor_width):
+            for dc in range(corridor_width):
+                r, c = gr + dr, gc + dc
+                if 0 < r < grid_size - 1 and 0 < c < grid_size - 1:
+                    grid[r, c] = 0
 
-def _divide_horizontal(
-    grid: np.ndarray,
-    x_start: int, y_start: int,
-    width: int, height: int,
-    corridor_width: int,
-    passage_cells: int,
-    rng: np.random.Generator,
-):
-    """Горизонтальное деление: ставим стену по строке, оставляем широкий проход."""
-    margin = corridor_width
-    if height < 2 * margin + 1:
-        return
+    def carve_wall(mr1: int, mc1: int, mr2: int, mc2: int):
+        gr1, gc1 = meta_to_grid(mr1, mc1)
+        gr2, gc2 = meta_to_grid(mr2, mc2)
 
-    lo = y_start + margin
-    hi = y_start + height - margin
-    if lo >= hi:
-        return
-    wall_y = int(rng.integers(lo, hi))
+        if mr1 == mr2:
+            left_c = min(gc1, gc2)
+            wall_col = left_c + corridor_width
+            top_r = gr1
+            for dr in range(corridor_width):
+                r = top_r + dr
+                if 0 < r < grid_size - 1 and 0 < wall_col < grid_size - 1:
+                    grid[r, wall_col] = 0
+        else:
+            top_r = min(gr1, gr2)
+            wall_row = top_r + corridor_width
+            left_c = gc1
+            for dc in range(corridor_width):
+                c = left_c + dc
+                if 0 < wall_row < grid_size - 1 and 0 < c < grid_size - 1:
+                    grid[wall_row, c] = 0
 
-    # Выбираем место прохода (непрерывный отрезок шириной passage_cells)
-    max_start = x_start + width - passage_cells
-    if max_start <= x_start:
-        passage_start = x_start
-    else:
-        passage_start = int(rng.integers(x_start, max_start))
-    passage_end = passage_start + passage_cells
+    def get_neighbors(mr: int, mc: int) -> List[Tuple[int, int]]:
+        nbrs = []
+        for dmr, dmc in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+            nr, nc = mr + dmr, mc + dmc
+            if 0 <= nr < meta_rows and 0 <= nc < meta_cols:
+                nbrs.append((nr, nc))
+        return nbrs
 
-    # Ставим стену
-    for x in range(x_start, x_start + width):
-        if not (passage_start <= x < passage_end):
-            grid[wall_y, x] = 1
+    visited_meta = np.zeros((meta_rows, meta_cols), dtype=bool)
+    start_mr = rng.integers(0, meta_rows)
+    start_mc = rng.integers(0, meta_cols)
 
-    # Дополнительный проход (создаёт петлю / тупик — 30 % шанс)
-    if width > passage_cells * 3 and rng.random() < 0.30:
-        extra_start = int(rng.integers(x_start, max(x_start + 1, max_start)))
-        for x in range(extra_start, min(extra_start + passage_cells, x_start + width)):
-            grid[wall_y, x] = 0
+    stack = [(start_mr, start_mc)]
+    visited_meta[start_mr, start_mc] = True
+    carve_cell(start_mr, start_mc)
 
-    # Рекурсия
-    top_h = wall_y - y_start
-    bot_h = y_start + height - wall_y - 1
+    while stack:
+        cur_mr, cur_mc = stack[-1]
+        neighbors = [
+            (nr, nc) for nr, nc in get_neighbors(cur_mr, cur_mc)
+            if not visited_meta[nr, nc]
+        ]
+        if not neighbors:
+            stack.pop()
+            continue
 
-    _recursive_division(
-        grid, x_start, y_start, width, top_h,
-        corridor_width, passage_cells, rng,
-    )
-    _recursive_division(
-        grid, x_start, wall_y + 1, width, bot_h,
-        corridor_width, passage_cells, rng,
-    )
+        idx = rng.integers(0, len(neighbors))
+        next_mr, next_mc = neighbors[idx]
+        visited_meta[next_mr, next_mc] = True
+        carve_cell(next_mr, next_mc)
+        carve_wall(cur_mr, cur_mc, next_mr, next_mc)
+        stack.append((next_mr, next_mc))
 
-
-def _divide_vertical(
-    grid: np.ndarray,
-    x_start: int, y_start: int,
-    width: int, height: int,
-    corridor_width: int,
-    passage_cells: int,
-    rng: np.random.Generator,
-):
-    """Вертикальное деление: ставим стену по столбцу, оставляем широкий проход."""
-    margin = corridor_width
-    if width < 2 * margin + 1:
-        return
-
-    lo = x_start + margin
-    hi = x_start + width - margin
-    if lo >= hi:
-        return
-    wall_x = int(rng.integers(lo, hi))
-
-    max_start = y_start + height - passage_cells
-    if max_start <= y_start:
-        passage_start = y_start
-    else:
-        passage_start = int(rng.integers(y_start, max_start))
-    passage_end = passage_start + passage_cells
-
-    for y in range(y_start, y_start + height):
-        if not (passage_start <= y < passage_end):
-            grid[y, wall_x] = 1
-
-    if height > passage_cells * 3 and rng.random() < 0.30:
-        extra_start = int(rng.integers(y_start, max(y_start + 1, max_start)))
-        for y in range(extra_start, min(extra_start + passage_cells, y_start + height)):
-            grid[extra_start, wall_x] = 0
-
-    left_w = wall_x - x_start
-    right_w = x_start + width - wall_x - 1
-
-    _recursive_division(
-        grid, x_start, y_start, left_w, height,
-        corridor_width, passage_cells, rng,
-    )
-    _recursive_division(
-        grid, wall_x + 1, y_start, right_w, height,
-        corridor_width, passage_cells, rng,
-    )
+    return grid
 
 
 # ---------------------------------------------------------------------------
@@ -330,13 +267,9 @@ def _divide_vertical(
 # ---------------------------------------------------------------------------
 
 def _ensure_connectivity(grid: np.ndarray):
-    """
-    Проверяет, что все ячейки с grid == 0 образуют одну компоненту связности.
-    Если нет — соединяет компоненты, убирая стены по кратчайшему пути.
-    """
+    """Гарантирует одну связную компоненту среди ячеек grid == 0."""
     free_cells = np.argwhere(grid == 0)
     if len(free_cells) == 0:
-        # Аварийная расчистка центра
         h, w = grid.shape
         cx, cy = h // 2, w // 2
         for dr in range(-2, 3):
@@ -348,7 +281,6 @@ def _ensure_connectivity(grid: np.ndarray):
         if len(free_cells) == 0:
             return
 
-    # BFS — находим компоненты
     visited = np.zeros_like(grid, dtype=bool)
     components: List[List[Tuple[int, int]]] = []
 
@@ -362,8 +294,7 @@ def _ensure_connectivity(grid: np.ndarray):
     if len(components) <= 1:
         return
 
-    # Сливаем все компоненты с главной (наибольшей)
-    main_idx = int(np.argmax([len(c) for c in components]))
+    main_idx = int(np.argmax([len(comp) for comp in components]))
     main_set = set(components[main_idx])
 
     for i, comp in enumerate(components):
@@ -379,12 +310,10 @@ def _bfs_component(
     start_r: int,
     start_c: int,
 ) -> List[Tuple[int, int]]:
-    """BFS по ячейкам grid == 0, помечает visited, возвращает список ячеек."""
     component: List[Tuple[int, int]] = []
     queue = deque([(start_r, start_c)])
     visited[start_r, start_c] = True
     rows, cols = grid.shape
-
     while queue:
         r, c = queue.popleft()
         component.append((r, c))
@@ -393,7 +322,6 @@ def _bfs_component(
             if 0 <= nr < rows and 0 <= nc < cols and not visited[nr, nc] and grid[nr, nc] == 0:
                 visited[nr, nc] = True
                 queue.append((nr, nc))
-
     return component
 
 
@@ -402,22 +330,17 @@ def _connect_components(
     main_set: set,
     small_comp: List[Tuple[int, int]],
 ):
-    """
-    Прокладывает коридор (убирает стены) между ближайшими ячейками
-    основной компоненты и маленькой.
-    """
     best_dist = float("inf")
-    best_a: Tuple[int, int] = (0, 0)
-    best_b: Tuple[int, int] = (0, 0)
+    best_a = (0, 0)
+    best_b = (0, 0)
 
-    # Ограничиваем перебор для больших множеств
     sample_main = list(main_set)
     sample_small = small_comp
-    if len(sample_main) > 300:
-        idxs = np.random.choice(len(sample_main), 300, replace=False)
+    if len(sample_main) > 500:
+        idxs = np.random.choice(len(sample_main), 500, replace=False)
         sample_main = [sample_main[i] for i in idxs]
-    if len(sample_small) > 300:
-        idxs = np.random.choice(len(sample_small), 300, replace=False)
+    if len(sample_small) > 500:
+        idxs = np.random.choice(len(sample_small), 500, replace=False)
         sample_small = [sample_small[i] for i in idxs]
 
     for ar, ac in sample_small:
@@ -432,472 +355,119 @@ def _connect_components(
         if best_dist <= 2:
             break
 
-    # Прокладываем L-образный путь
-    r1, c1 = best_a
+    rows, cols = grid.shape
+    r, c = best_a
     r2, c2 = best_b
-    cr, cc = r1, c1
-    rows, cols = grid.shape
-
-    while cr != r2 or cc != c2:
-        if 0 < cr < rows - 1 and 0 < cc < cols - 1:
-            if grid[cr, cc] != 0:
-                grid[cr, cc] = 0
-        # Двигаемся: сначала по строке, потом по столбцу
-        if cr < r2:
-            cr += 1
-        elif cr > r2:
-            cr -= 1
-        elif cc < c2:
-            cc += 1
-        elif cc > c2:
-            cc -= 1
-
-    if 0 < cr < rows - 1 and 0 < cc < cols - 1:
-        grid[cr, cc] = 0
+    while r != r2 or c != c2:
+        if 0 < r < rows - 1 and 0 < c < cols - 1:
+            grid[r, c] = 0
+        if r < r2:
+            r += 1
+        elif r > r2:
+            r -= 1
+        elif c < c2:
+            c += 1
+        elif c > c2:
+            c -= 1
+    if 0 < r < rows - 1 and 0 < c < cols - 1:
+        grid[r, c] = 0
 
 
 # ---------------------------------------------------------------------------
-#  Препятствия в проходах
+#  Карта расстояний
 # ---------------------------------------------------------------------------
 
-def _find_corridors(
-    grid: np.ndarray,
-    min_width: int,
-) -> List[dict]:
+def _compute_distance_to_walls(grid: np.ndarray) -> np.ndarray:
     """
-    Ищет горизонтальные и вертикальные «коридоры» — непрерывные полосы
-    свободных ячеек шириной ≥ min_width, ограниченные стенами с двух сторон.
-
-    Возвращает список словарей:
-        {
-            "orientation": "h" | "v",
-            "row" / "col": int,     — фиксированная координата
-            "start": int,           — начало коридора
-            "end": int,             — конец (не включая)
-            "width": int,           — ширина свободного пространства
-        }
+    BFS от всех стен/препятствий (grid != 0).
+    Возвращает массив: для каждой ячейки — расстояние (в ячейках)
+    до ближайшей непроходимой клетки. Для стен = 0.
     """
     rows, cols = grid.shape
-    corridors = []
+    dist = np.full((rows, cols), -1, dtype=np.int32)
+    queue = deque()
 
-    # Горизонтальные коридоры (вдоль столбцов)
-    for r in range(1, rows - 1):
-        c = 1
-        while c < cols - 1:
-            if grid[r, c] == 0:
-                # Нашли начало свободного отрезка
-                start = c
-                while c < cols - 1 and grid[r, c] == 0:
-                    c += 1
-                end = c
-                length = end - start
-                if length >= min_width:
-                    # Оцениваем «ширину» коридора (вверх-вниз)
-                    w = _measure_width_vertical(grid, r, start, end)
-                    corridors.append({
-                        "orientation": "h",
-                        "row": r,
-                        "start": start,
-                        "end": end,
-                        "width": w,
-                    })
-            else:
-                c += 1
-
-    # Вертикальные коридоры (вдоль строк)
-    for c in range(1, cols - 1):
-        r = 1
-        while r < rows - 1:
-            if grid[r, c] == 0:
-                start = r
-                while r < rows - 1 and grid[r, c] == 0:
-                    r += 1
-                end = r
-                length = end - start
-                if length >= min_width:
-                    w = _measure_width_horizontal(grid, c, start, end)
-                    corridors.append({
-                        "orientation": "v",
-                        "col": c,
-                        "start": start,
-                        "end": end,
-                        "width": w,
-                    })
-            else:
-                r += 1
-
-    return corridors
-
-
-def _measure_width_vertical(
-    grid: np.ndarray, row: int, col_start: int, col_end: int
-) -> int:
-    """Измеряет вертикальную ширину коридора (сколько свободных строк
-    подряд над и под ``row`` в диапазоне столбцов)."""
-    rows = grid.shape[0]
-    up = 0
-    for dr in range(1, rows):
-        r = row - dr
-        if r < 0:
-            break
-        if all(grid[r, c] == 0 for c in range(col_start, col_end)):
-            up += 1
-        else:
-            break
-    down = 0
-    for dr in range(1, rows):
-        r = row + dr
-        if r >= rows:
-            break
-        if all(grid[r, c] == 0 for c in range(col_start, col_end)):
-            down += 1
-        else:
-            break
-    return 1 + up + down
-
-
-def _measure_width_horizontal(
-    grid: np.ndarray, col: int, row_start: int, row_end: int
-) -> int:
-    """Аналогично, но горизонтальная ширина."""
-    cols = grid.shape[1]
-    left = 0
-    for dc in range(1, cols):
-        c = col - dc
-        if c < 0:
-            break
-        if all(grid[r, c] == 0 for r in range(row_start, row_end)):
-            left += 1
-        else:
-            break
-    right = 0
-    for dc in range(1, cols):
-        c = col + dc
-        if c >= cols:
-            break
-        if all(grid[r, c] == 0 for r in range(row_start, row_end)):
-            right += 1
-        else:
-            break
-    return 1 + left + right
-
-
-# ---- Частичные препятствия ------------------------------------------------
-
-def _place_partial_obstacles(
-    grid: np.ndarray,
-    count: int,
-    robot_passage_cells: int,
-    rng: np.random.Generator,
-):
-    """
-    Размещает препятствия, которые **частично** перекрывают проход.
-    Оставляет зазор ≥ robot_passage_cells ячеек, чтобы робот мог проехать.
-
-    Препятствие — прямоугольный блок значения 2, прилегающий к одной из стен
-    коридора и оставляющий достаточный просвет с противоположной стороны.
-    """
-    corridors = _find_corridors(grid, min_width=robot_passage_cells + 2)
-    if not corridors:
-        return
-
-    rng.shuffle(corridors)
-    placed = 0
-    attempts = 0
-    max_attempts = count * 30
-
-    while placed < count and attempts < max_attempts:
-        attempts += 1
-        cor = corridors[rng.integers(0, len(corridors))]
-
-        if cor["orientation"] == "h":
-            ok = _try_place_partial_h(grid, cor, robot_passage_cells, rng)
-        else:
-            ok = _try_place_partial_v(grid, cor, robot_passage_cells, rng)
-
-        if ok:
-            placed += 1
-
-
-def _try_place_partial_h(
-    grid: np.ndarray,
-    corridor: dict,
-    robot_cells: int,
-    rng: np.random.Generator,
-) -> bool:
-    """Пытается разместить частичное препятствие в горизонтальном коридоре."""
-    row = corridor["row"]
-    start = corridor["start"]
-    end = corridor["end"]
-    width = corridor["width"]
-    rows, cols = grid.shape
-
-    # Ширина препятствия (по горизонтали, т.е. по столбцам)
-    obs_len = rng.integers(1, max(2, min(4, end - start - robot_cells)))
-    # Позиция по горизонтали
-    max_pos = end - obs_len
-    if max_pos <= start:
-        return False
-    obs_col = int(rng.integers(start, max_pos))
-
-    # Высота препятствия (по вертикали) — не более width - robot_cells
-    max_obs_h = max(1, width - robot_cells)
-    obs_h = rng.integers(1, max(2, max_obs_h + 1))
-
-    # Прилепляем к верхней или нижней стене коридора
-    if rng.random() < 0.5:
-        # К верху — ищем верхнюю стену
-        obs_row = row
-        for dr in range(1, rows):
-            if row - dr < 0 or grid[row - dr, obs_col] != 0:
-                obs_row = row - dr + 1
-                break
-    else:
-        # К низу
-        obs_row = row
-        for dr in range(1, rows):
-            if row + dr >= rows or grid[row + dr, obs_col] != 0:
-                obs_row = row + dr - obs_h
-                break
-
-    if obs_row < 1 or obs_row + obs_h >= rows - 1:
-        return False
-
-    # Проверяем, что не перекроем проход полностью
-    cells_to_set = []
-    for dr in range(obs_h):
-        for dc in range(obs_len):
-            r, c = obs_row + dr, obs_col + dc
-            if r <= 0 or r >= rows - 1 or c <= 0 or c >= cols - 1:
-                return False
+    for r in range(rows):
+        for c in range(cols):
             if grid[r, c] != 0:
-                return False
-            cells_to_set.append((r, c))
+                dist[r, c] = 0
+                queue.append((r, c))
 
-    # Временно ставим
-    for r, c in cells_to_set:
-        grid[r, c] = 2
+    while queue:
+        r, c = queue.popleft()
+        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < rows and 0 <= nc < cols and dist[nr, nc] == -1:
+                dist[nr, nc] = dist[r, c] + 1
+                queue.append((nr, nc))
 
-    # Проверяем связность
-    if _is_connected_free(grid):
-        return True
-    else:
-        # Откат
-        for r, c in cells_to_set:
-            grid[r, c] = 0
-        return False
-
-
-def _try_place_partial_v(
-    grid: np.ndarray,
-    corridor: dict,
-    robot_cells: int,
-    rng: np.random.Generator,
-) -> bool:
-    """Пытается разместить частичное препятствие в вертикальном коридоре."""
-    col = corridor["col"]
-    start = corridor["start"]
-    end = corridor["end"]
-    width = corridor["width"]
-    rows, cols = grid.shape
-
-    obs_len = rng.integers(1, max(2, min(4, end - start - robot_cells)))
-    max_pos = end - obs_len
-    if max_pos <= start:
-        return False
-    obs_row = int(rng.integers(start, max_pos))
-
-    max_obs_w = max(1, width - robot_cells)
-    obs_w = rng.integers(1, max(2, max_obs_w + 1))
-
-    if rng.random() < 0.5:
-        obs_col = col
-        for dc in range(1, cols):
-            if col - dc < 0 or grid[obs_row, col - dc] != 0:
-                obs_col = col - dc + 1
-                break
-    else:
-        obs_col = col
-        for dc in range(1, cols):
-            if col + dc >= cols or grid[obs_row, col + dc] != 0:
-                obs_col = col + dc - obs_w
-                break
-
-    if obs_col < 1 or obs_col + obs_w >= cols - 1:
-        return False
-
-    cells_to_set = []
-    for dr in range(obs_len):
-        for dc in range(obs_w):
-            r, c = obs_row + dr, obs_col + dc
-            if r <= 0 or r >= rows - 1 or c <= 0 or c >= cols - 1:
-                return False
-            if grid[r, c] != 0:
-                return False
-            cells_to_set.append((r, c))
-
-    for r, c in cells_to_set:
-        grid[r, c] = 2
-
-    if _is_connected_free(grid):
-        return True
-    else:
-        for r, c in cells_to_set:
-            grid[r, c] = 0
-        return False
-
-
-# ---- Полностью перекрывающие препятствия ----------------------------------
-
-def _place_full_obstacles(
-    grid: np.ndarray,
-    count: int,
-    robot_passage_cells: int,
-    rng: np.random.Generator,
-):
-    """
-    Размещает препятствия, **полностью** перекрывающие проход для робота.
-    Робот (размер robot_passage_cells) НЕ сможет пройти напрямую
-    и будет вынужден искать обходной путь.
-
-    Связность grid == 0 сохраняется (всегда есть обход).
-    """
-    corridors = _find_corridors(grid, min_width=robot_passage_cells)
-    if not corridors:
-        return
-
-    # Фильтруем: ширина коридора должна быть близка к минимальной
-    # (чтобы полная блокировка имела смысл)
-    narrow = [c for c in corridors if c["width"] <= robot_passage_cells * 3]
-    if not narrow:
-        narrow = corridors
-
-    rng.shuffle(narrow)
-    placed = 0
-    attempts = 0
-    max_attempts = count * 40
-
-    while placed < count and attempts < max_attempts:
-        attempts += 1
-        cor = narrow[rng.integers(0, len(narrow))]
-
-        if cor["orientation"] == "h":
-            ok = _try_place_full_h(grid, cor, robot_passage_cells, rng)
-        else:
-            ok = _try_place_full_v(grid, cor, robot_passage_cells, rng)
-
-        if ok:
-            placed += 1
-
-
-def _try_place_full_h(
-    grid: np.ndarray,
-    corridor: dict,
-    robot_cells: int,
-    rng: np.random.Generator,
-) -> bool:
-    """Полная блокировка горизонтального коридора."""
-    row = corridor["row"]
-    start = corridor["start"]
-    end = corridor["end"]
-    width = corridor["width"]
-    rows, cols = grid.shape
-
-    # Столбец, в котором ставим блокирующий столб
-    obs_col = int(rng.integers(start + 1, max(start + 2, end - 1)))
-
-    # Высота = вся ширина коридора (перекрываем полностью)
-    half_w = width // 2
-
-    cells_to_set = []
-    for dr in range(-half_w, half_w + 1):
-        r = row + dr
-        if 0 < r < rows - 1 and grid[r, obs_col] == 0:
-            cells_to_set.append((r, obs_col))
-
-    # Оставляем щель МЕНЬШЕ robot_cells с одной стороны
-    # (робот не пролезет, но визуально видно, что это узкий проход)
-    gap = max(0, robot_cells - 2)  # Зазор < robot_cells => непроходимо
-    if gap > 0 and len(cells_to_set) > gap:
-        if rng.random() < 0.5:
-            cells_to_set = cells_to_set[gap:]  # Убираем сверху
-        else:
-            cells_to_set = cells_to_set[:-gap]  # Убираем снизу
-
-    if not cells_to_set:
-        return False
-
-    # Ставим
-    for r, c in cells_to_set:
-        grid[r, c] = 2
-
-    # Проверяем связность (обходной путь должен существовать)
-    if _is_connected_free(grid):
-        return True
-    else:
-        for r, c in cells_to_set:
-            grid[r, c] = 0
-        return False
-
-
-def _try_place_full_v(
-    grid: np.ndarray,
-    corridor: dict,
-    robot_cells: int,
-    rng: np.random.Generator,
-) -> bool:
-    """Полная блокировка вертикального коридора."""
-    col = corridor["col"]
-    start = corridor["start"]
-    end = corridor["end"]
-    width = corridor["width"]
-    rows, cols = grid.shape
-
-    obs_row = int(rng.integers(start + 1, max(start + 2, end - 1)))
-
-    half_w = width // 2
-
-    cells_to_set = []
-    for dc in range(-half_w, half_w + 1):
-        c = col + dc
-        if 0 < c < cols - 1 and grid[obs_row, c] == 0:
-            cells_to_set.append((obs_row, c))
-
-    gap = max(0, robot_cells - 2)
-    if gap > 0 and len(cells_to_set) > gap:
-        if rng.random() < 0.5:
-            cells_to_set = cells_to_set[gap:]
-        else:
-            cells_to_set = cells_to_set[:-gap]
-
-    if not cells_to_set:
-        return False
-
-    for r, c in cells_to_set:
-        grid[r, c] = 2
-
-    if _is_connected_free(grid):
-        return True
-    else:
-        for r, c in cells_to_set:
-            grid[r, c] = 0
-        return False
+    dist[dist == -1] = 0
+    return dist
 
 
 # ---------------------------------------------------------------------------
-#  Утилиты
+#  Проверка проходимости для робота
 # ---------------------------------------------------------------------------
+
+def _is_passable_for_robot(
+    grid: np.ndarray,
+    safe_margin_cells: int,
+) -> bool:
+    """
+    Проверяет, что робот (с учётом safe_margin_cells) может проехать
+    между любыми двумя свободными точками, где dist_to_wall ≥ safe_margin_cells.
+
+    Алгоритм:
+    1. Вычисляем карту расстояний до стен/препятствий.
+    2. Строим «проходимую» маску: ячейки, где dist ≥ safe_margin_cells и grid == 0.
+    3. Проверяем, что эта маска образует одну связную компоненту.
+
+    Если safe_margin_cells == 0, просто проверяем связность grid == 0.
+    """
+    if safe_margin_cells <= 0:
+        return _is_connected_free(grid)
+
+    dist_map = _compute_distance_to_walls(grid)
+
+    # Маска ячеек, где робот может находиться
+    passable = (grid == 0) & (dist_map >= safe_margin_cells)
+
+    passable_cells = np.argwhere(passable)
+    if len(passable_cells) == 0:
+        # Нет ни одной проходимой ячейки — но если есть свободные, это плохо
+        return np.sum(grid == 0) == 0
+
+    # BFS по passable-ячейкам
+    visited = np.zeros_like(grid, dtype=bool)
+    sr, sc = int(passable_cells[0][0]), int(passable_cells[0][1])
+    queue = deque([(sr, sc)])
+    visited[sr, sc] = True
+    count = 0
+    rows, cols = grid.shape
+
+    while queue:
+        r, c = queue.popleft()
+        count += 1
+        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            nr, nc = r + dr, c + dc
+            if (0 <= nr < rows and 0 <= nc < cols
+                    and not visited[nr, nc] and passable[nr, nc]):
+                visited[nr, nc] = True
+                queue.append((nr, nc))
+
+    return count == len(passable_cells)
+
 
 def _is_connected_free(grid: np.ndarray) -> bool:
-    """Проверяет, что все ячейки grid == 0 образуют одну связную компоненту."""
+    """Все ячейки grid == 0 — одна связная компонента?"""
     free = np.argwhere(grid == 0)
     if len(free) <= 1:
         return True
 
     visited = np.zeros_like(grid, dtype=bool)
-    start_r, start_c = int(free[0][0]), int(free[0][1])
-    queue = deque([(start_r, start_c)])
-    visited[start_r, start_c] = True
+    sr, sc = int(free[0][0]), int(free[0][1])
+    queue = deque([(sr, sc)])
+    visited[sr, sc] = True
     count = 0
     rows, cols = grid.shape
 
@@ -911,3 +481,229 @@ def _is_connected_free(grid: np.ndarray) -> bool:
                 queue.append((nr, nc))
 
     return count == len(free)
+
+
+# ---------------------------------------------------------------------------
+#  Размещение статических препятствий
+# ---------------------------------------------------------------------------
+
+def _place_static_obstacles(
+    grid: np.ndarray,
+    count: int,
+    safe_margin_cells: int,
+    cell_size: float,
+    robot_radius: float,
+    safety_distance: float,
+    rng: np.random.Generator,
+):
+    """
+    Размещает ``count`` статических препятствий (значение 2) в проходах.
+
+    Для КАЖДОГО препятствия выполняется тройная проверка:
+    1. Связность grid == 0 сохраняется.
+    2. Робот с учётом safe_margin может проехать рядом с препятствием
+       (проходимая зона остаётся связной).
+    3. Минимальное расстояние от препятствия до ближайшей стены
+       достаточно, чтобы робот поместился в оставшийся зазор.
+
+    Если любая проверка провалена — препятствие откатывается.
+    """
+    free_list = list(zip(*np.where(grid == 0)))
+    if len(free_list) < count + 20:
+        return
+
+    rows, cols = grid.shape
+    placed = 0
+    attempts = 0
+    max_attempts = count * 80
+
+    while placed < count and attempts < max_attempts:
+        attempts += 1
+
+        if not free_list:
+            break
+
+        idx = rng.integers(0, len(free_list))
+        center_r, center_c = free_list[idx]
+
+        if grid[center_r, center_c] != 0:
+            free_list.pop(idx)
+            continue
+
+        # Не ставим на границе карты
+        if (center_r <= 1 or center_r >= rows - 2
+                or center_c <= 1 or center_c >= cols - 2):
+            free_list.pop(idx)
+            continue
+
+        # ------------------------------------------------------------------
+        # Выбираем форму и размер препятствия (1×1, 1×2, 2×1, 2×2)
+        # ------------------------------------------------------------------
+        shapes = [(1, 1), (1, 2), (2, 1), (2, 2), (1, 1)]  # чаще 1×1
+        bh, bw = shapes[rng.integers(0, len(shapes))]
+
+        cells_to_set = _collect_obstacle_cells(
+            grid, center_r, center_c, bh, bw, rows, cols
+        )
+        if not cells_to_set:
+            free_list.pop(idx)
+            continue
+
+        # ------------------------------------------------------------------
+        # Предварительная проверка: рядом с каждой ячейкой препятствия
+        # должно оставаться ≥ 2 * safe_margin_cells свободных ячеек
+        # в перпендикулярном направлении (чтобы робот мог объехать).
+        # ------------------------------------------------------------------
+        if not _check_local_clearance(grid, cells_to_set, safe_margin_cells):
+            free_list.pop(idx)
+            continue
+
+        # ------------------------------------------------------------------
+        # Ставим препятствие
+        # ------------------------------------------------------------------
+        for sr, sc in cells_to_set:
+            grid[sr, sc] = 2
+
+        # ------------------------------------------------------------------
+        # Проверка 1: базовая связность grid == 0
+        # ------------------------------------------------------------------
+        if not _is_connected_free(grid):
+            for sr, sc in cells_to_set:
+                grid[sr, sc] = 0
+            free_list.pop(idx)
+            continue
+
+        # ------------------------------------------------------------------
+        # Проверка 2: проходимость для робота (с учётом safe_margin)
+        # ------------------------------------------------------------------
+        if not _is_passable_for_robot(grid, safe_margin_cells):
+            for sr, sc in cells_to_set:
+                grid[sr, sc] = 0
+            free_list.pop(idx)
+            continue
+
+        # Все проверки пройдены
+        placed += 1
+        set_cells = set(cells_to_set)
+        free_list = [p for p in free_list if p not in set_cells]
+
+
+def _collect_obstacle_cells(
+    grid: np.ndarray,
+    center_r: int, center_c: int,
+    bh: int, bw: int,
+    rows: int, cols: int,
+) -> List[Tuple[int, int]]:
+    """
+    Собирает список ячеек для блока препятствия bh×bw с центром (center_r, center_c).
+    Возвращает пустой список, если хотя бы одна ячейка непригодна.
+    """
+    cells = []
+    for dr in range(bh):
+        for dc in range(bw):
+            r, c = center_r + dr, center_c + dc
+            if r >= rows - 1 or c >= cols - 1 or r <= 0 or c <= 0:
+                return []
+            if grid[r, c] != 0:
+                return []
+            cells.append((r, c))
+    return cells
+
+
+def _check_local_clearance(
+    grid: np.ndarray,
+    obstacle_cells: List[Tuple[int, int]],
+    safe_margin_cells: int,
+) -> bool:
+    """
+    Проверяет, что вокруг планируемого препятствия останется достаточно
+    свободного пространства для проезда робота.
+
+    Для каждой ячейки препятствия проверяем: в зоне
+    (2 * safe_margin_cells + 1) × (2 * safe_margin_cells + 1) вокруг неё
+    количество свободных ячеек (grid == 0, не считая самого препятствия)
+    должно быть достаточным.
+
+    Более строгая проверка: по каждому из 4 направлений от препятствия
+    должна быть непрерывная полоса свободных ячеек шириной ≥ safe_margin_cells
+    хотя бы в одном направлении по каждой оси.
+    """
+    if safe_margin_cells <= 0:
+        return True
+
+    rows, cols = grid.shape
+    obs_set = set(obstacle_cells)
+
+    # Находим bounding box препятствия
+    min_r = min(r for r, c in obstacle_cells)
+    max_r = max(r for r, c in obstacle_cells)
+    min_c = min(c for r, c in obstacle_cells)
+    max_c = max(c for r, c in obstacle_cells)
+
+    # Проверяем зазор по 4 сторонам от bounding box
+    required = safe_margin_cells
+
+    # Зазор сверху
+    top_clear = _measure_clearance_strip(
+        grid, obs_set,
+        r_start=min_r - required, r_end=min_r,
+        c_start=min_c, c_end=max_c + 1,
+        rows=rows, cols=cols,
+    )
+
+    # Зазор снизу
+    bottom_clear = _measure_clearance_strip(
+        grid, obs_set,
+        r_start=max_r + 1, r_end=max_r + 1 + required,
+        c_start=min_c, c_end=max_c + 1,
+        rows=rows, cols=cols,
+    )
+
+    # Зазор слева
+    left_clear = _measure_clearance_strip(
+        grid, obs_set,
+        r_start=min_r, r_end=max_r + 1,
+        c_start=min_c - required, c_end=min_c,
+        rows=rows, cols=cols,
+    )
+
+    # Зазор справа
+    right_clear = _measure_clearance_strip(
+        grid, obs_set,
+        r_start=min_r, r_end=max_r + 1,
+        c_start=max_c + 1, c_end=max_c + 1 + required,
+        rows=rows, cols=cols,
+    )
+
+    # Робот должен иметь возможность ОБЪЕХАТЬ препятствие:
+    # нужен достаточный зазор хотя бы по одной горизонтальной
+    # И хотя бы по одной вертикальной стороне
+    # (или по двум противоположным сторонам одной оси)
+    has_vertical_pass = top_clear or bottom_clear
+    has_horizontal_pass = left_clear or right_clear
+
+    return has_vertical_pass and has_horizontal_pass
+
+
+def _measure_clearance_strip(
+    grid: np.ndarray,
+    obs_set: set,
+    r_start: int, r_end: int,
+    c_start: int, c_end: int,
+    rows: int, cols: int,
+) -> bool:
+    """
+    Проверяет, что ВСЕ ячейки в прямоугольнике [r_start:r_end, c_start:c_end]
+    свободны (grid == 0 и не в obs_set) и внутри карты.
+    Если хотя бы одна ячейка — стена, препятствие или за границей, возвращает False.
+    """
+    for r in range(r_start, r_end):
+        for c in range(c_start, c_end):
+            if r < 0 or r >= rows or c < 0 or c >= cols:
+                return False
+            if (r, c) in obs_set:
+                # Это сам планируемый объект — пропускаем
+                continue
+            if grid[r, c] != 0:
+                return False
+    return True

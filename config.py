@@ -19,6 +19,7 @@ class EnvironmentConfig(BaseModel):
     n_dynamic_objects: int = 3
     dynamic_obj_speed: float = 0.5
     local_grid_size: int = 11
+    robot_safety_dist: float = 0.5
 
     @validator("local_grid_size")
     def local_grid_must_be_odd(cls, v):
@@ -96,7 +97,7 @@ class TrainingConfig(BaseModel):
     log_dir: str = "logs"
     model_dir: str = "models"
     seed: int = 42
-    use_one_seed: bool
+    use_one_seed: bool = False
 
 
 class VisualizationConfig(BaseModel):

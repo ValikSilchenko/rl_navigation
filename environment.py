@@ -91,33 +91,35 @@ class NavigationEnv(gym.Env):
         if seed is not None:
             self.rng = np.random.default_rng(seed)
 
-        # Генерация лабиринта — передаём robot_radius для расчёта проходов
+        # Безопасное расстояние: 20 % от радиуса робота
+        safety_distance = self.config.environment.robot_safety_dist
+
+        # Генерация лабиринта
         self.grid = generate_maze(
             grid_size=self.grid_size,
             cell_size=self.cell_size,
             robot_radius=self.robot_radius,
+            safety_distance=safety_distance,
             wall_density=self.config.maze.wall_density,
             num_static_obstacles=self.config.maze.num_static_obstacles,
             min_passage_width=self.config.maze.min_passage_width,
             rng=self.rng,
         )
 
-        # --- Далее без изменений ---
-        # Выбор позиций робота и цели (на свободных ячейках)
+        # Выбор безопасных позиций для робота, цели и динамических объектов
+        num_needed = 2 + self.m
         positions = find_free_positions(
-            self.grid,
-            min_distance=max(3, self.grid_size // 5),
-            rng=self.rng
+            grid=self.grid,
+            cell_size=self.cell_size,
+            robot_radius=self.robot_radius,
+            safety_distance=safety_distance,
+            num_positions=num_needed,
+            min_distance_cells=max(3, self.grid_size // 5),
+            rng=self.rng,
         )
 
-        pos_indices = list(range(len(positions)))
-
-        robot_cell_idx = random.choice(pos_indices)
-        robot_cell = positions[robot_cell_idx]
-        pos_indices.pop(robot_cell_idx)
-
-        goal_cell_idx = random.choice(pos_indices)
-        goal_cell = positions[goal_cell_idx]
+        robot_cell = positions[0]
+        goal_cell = positions[1]
 
         self.robot_x = (robot_cell[1] + 0.5) * self.cell_size
         self.robot_y = (robot_cell[0] + 0.5) * self.cell_size

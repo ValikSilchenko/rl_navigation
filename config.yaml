@@ -13,6 +13,7 @@ environment:
   n_dynamic_objects: 0          # Число динамических объектов (m)
   dynamic_obj_speed: 0.5       # Макс. скорость динамических объектов
   local_grid_size: 11           # Размер локальной сетки занятости (n x n)
+  robot_safety_dist: 0.5
 
 # --- Параметры робота ---
 robot:
