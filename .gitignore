@@ -5,4 +5,6 @@ venv
 .python-version
 
 exported_models
-best_model
+models
+plots
+logs
