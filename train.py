@@ -57,7 +57,7 @@ def train(config: Config):
     best_model_path = os.path.join(
         config.training.model_dir, "best_model.pt"
     )
-    if os.path.exists(best_model_path):
+    if config.world_model.load_best_model and os.path.exists(best_model_path):
         world_model.load(best_model_path)
 
     mpc_agent = MPCAgent(config, world_model, device)

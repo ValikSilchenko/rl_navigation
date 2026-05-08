@@ -41,7 +41,7 @@ class NavigationEnv(gym.Env):
         self.d_max = config.environment.d_max
         self.goal_radius = config.environment.goal_radius
         self.m = config.environment.n_dynamic_objects
-        self.n = config.environment.grid_size
+        self.n = config.environment.local_grid_size
         self.v_max = config.robot.v_max
         self.omega_max = config.robot.omega_max
         self.accel_max = config.robot.accel_max
@@ -105,13 +105,19 @@ class NavigationEnv(gym.Env):
         # --- Далее без изменений ---
         # Выбор позиций робота и цели (на свободных ячейках)
         positions = find_free_positions(
-            self.grid, num_positions=2 + self.m,
+            self.grid,
             min_distance=max(3, self.grid_size // 5),
             rng=self.rng
         )
 
-        robot_cell = random.choice(positions)
-        goal_cell = random.choice(positions)
+        pos_indices = list(range(len(positions)))
+
+        robot_cell_idx = random.choice(pos_indices)
+        robot_cell = positions[robot_cell_idx]
+        pos_indices.pop(robot_cell_idx)
+
+        goal_cell_idx = random.choice(pos_indices)
+        goal_cell = positions[goal_cell_idx]
 
         self.robot_x = (robot_cell[1] + 0.5) * self.cell_size
         self.robot_y = (robot_cell[0] + 0.5) * self.cell_size

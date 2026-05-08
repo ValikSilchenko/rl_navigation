@@ -67,6 +67,7 @@ class WorldModelConfig(BaseModel):
     gumbel_tau_decay: float = 0.9999
     batch_size: int = 32
     sequence_length: int = 16
+    load_best_model: bool = True
 
 
 class ReplayBufferConfig(BaseModel):

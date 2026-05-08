@@ -123,7 +123,7 @@ def generate_maze(
 
 def find_free_positions(
     grid: np.ndarray,
-    num_positions: int,
+    num_positions: Optional[int] = None,
     min_distance: int = 5,
     rng: Optional[np.random.Generator] = None,
 ) -> List[Tuple[int, int]]:
@@ -135,6 +135,9 @@ def find_free_positions(
         rng = np.random.default_rng()
 
     free_cells = list(zip(*np.where(grid == 0)))
+    if num_positions is None:
+        num_positions = len(free_cells)
+
     if len(free_cells) < num_positions:
         raise ValueError(
             f"Need {num_positions} free cells, but only {len(free_cells)} available"

@@ -206,7 +206,7 @@ class RSSM(nn.Module):
         self.fc_hidden = wm.fc_hidden
 
         # Индексы непрерывных и бинарных компонент состояния
-        n = config.environment.grid_size
+        n = config.environment.local_grid_size
         m = config.environment.n_dynamic_objects
         # Непрерывные: pos(3) + vel(2) + goal(3) + dynamic_obj(4*m) = 8 + 4m
         self.n_continuous = 3 + 2 + 3 + 4 * m
@@ -422,7 +422,7 @@ class WorldModel:
         )
 
         # Индексы разделения непрерывных и бинарных компонент
-        n = config.environment.grid_size
+        n = config.environment.local_grid_size
         m = config.environment.n_dynamic_objects
         self.cont_indices_1 = list(range(0, 8))  # pos(3)+vel(2)+goal(3)
         self.bin_indices = list(range(8, 8 + n * n))
