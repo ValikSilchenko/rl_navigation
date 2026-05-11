@@ -16,7 +16,7 @@ class EnvironmentConfig(BaseModel):
     max_steps: int = 500
     d_max: float = 10.0
     goal_radius: float = 0.5
-    n_dynamic_objects: int = 3
+    n_dynamic_objects: int = 0
     dynamic_obj_speed: float = 0.5
     local_grid_size: int = 11
     robot_safety_dist: float = 0.5

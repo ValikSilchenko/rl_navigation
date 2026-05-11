@@ -1,95 +1,81 @@
-# ============================================================
-# Конфигурация гибридной системы навигации
-# ============================================================
-
-# --- Параметры среды ---
 environment:
-  grid_size: 40                # Размер сетки карты (grid_size x grid_size)
-  cell_size: 0.5               # Размер одной ячейки в метрах
-  dt: 0.1                      # Шаг симуляции (секунды)
-  max_steps: 1000               # Максимальное число шагов в эпизоде
-  d_max: 30.0                  # Дальность восприятия (метры)
-  goal_radius: 0.5             # Радиус достижения цели (метры)
-  n_dynamic_objects: 0          # Число динамических объектов (m)
-  dynamic_obj_speed: 0.5       # Макс. скорость динамических объектов
-  local_grid_size: 11           # Размер локальной сетки занятости (n x n)
+  grid_size: 40
+  cell_size: 0.5
+  dt: 0.1  # Шаг симуляции (секунды)
+  max_steps: 2000
+  d_max: 30.0  # Дальность восприятия (метры)
+  goal_radius: 0.3
+  n_dynamic_objects: 20
+  dynamic_obj_speed: 0.3
+  local_grid_size: 19
   robot_safety_dist: 0.5
 
-# --- Параметры робота ---
 robot:
-  v_max: 2.0                   # Максимальная линейная скорость (м/с)
-  omega_max: 1.5               # Максимальная угловая скорость (рад/с)
-  accel_max: 0.5               # Максимальное линейное ускорение
-  alpha_max: 1.0               # Максимальное угловое ускорение
-  radius: 0.3                  # Радиус робота (метры)
+  v_max: 0.5      # Максимальная линейная скорость (м/с)
+  omega_max: 0.5  # Максимальная угловая скорость (рад/с)
+  accel_max: 0.5  # Максимальное линейное ускорение
+  alpha_max: 0.5  # Максимальное угловое ускорение
+  radius: 0.2
 
-# --- Параметры лабиринта ---
 maze:
-  wall_density: 0.3            # Плотность стен лабиринта
-  num_static_obstacles: 10     # Число статических препятствий в проходах
-  min_passage_width: 2         # Минимальная ширина прохода (в ячейках)
+  wall_density: 0.3
+  num_static_obstacles: 25
+  min_passage_width: 2
 
-# --- Параметры вознаграждения ---
 reward:
   k_goal: 100.0
-  k_coll: 50.0
+  k_coll: 100.0
   k_time: 1.0
   k_change: 5.0
   k_path: 0.5
-  lambda_time: 0.5
+  lambda_time: 0.05
   lambda_path: 0.05
 
-# --- Параметры модели мира (RSSM) ---
 world_model:
-  hidden_size: 1024              # Размер скрытого состояния GRU
-  z_categories: 32              # Число категорий дискретной латентной переменной
-  z_classes: 32                 # Число классов в каждой категории
+  hidden_size: 1024  # Размер скрытого состояния GRU
+  z_categories: 32  # Число категорий скрытой переменной
+  z_classes: 32  # Число классов в каждой категории
   gru_layers: 1
-  fc_hidden: 256                # Размер скрытых слоёв полносвязных сетей
+  fc_hidden: 256  # Размер скрытых слоёв полносвязных сетей
   learning_rate: 0.0003
-  gamma_m: 0.95                 # Коэффициент затухания для многошаговой ошибки
-  beta_rollout: 0.5             # Вес многошаговой ошибки
-  lambda_reward: 1.0            # Вес ошибки вознаграждения
-  rollout_horizon: 5            # H для многошаговой ошибки
-  gumbel_tau: 1.0               # Температура Gumbel-Softmax
+  gamma_m: 0.95  # Коэффициент затухания для многошаговой ошибки
+  beta_rollout: 0.5
+  lambda_reward: 1.0
+  rollout_horizon: 10
+  gumbel_tau: 1.0
   gumbel_tau_min: 0.1
   gumbel_tau_decay: 0.9999
   batch_size: 32
-  sequence_length: 16           # Длина последовательности для обучения
+  sequence_length: 16
   load_best_model: false
 
-# --- Буфер воспроизведения ---
 replay_buffer:
   capacity: 300000
-  min_size: 1000                # Минимальный размер перед началом обучения
+  min_size: 1000
 
-# --- MPC ---
 mpc:
-  horizon: 50                   # Горизонт планирования H_mpc
-  gamma: 0.99                   # Дисконтирующий фактор
-  num_actions: 5                # Число доступных действий
+  horizon: 50
+  gamma: 0.99  # Дисконтирующий фактор
+  num_actions: 5
 
-# --- Диспетчер и безопасность ---
 dispatcher:
-  error_threshold: 5.0          # Порог δ для перехода в безопасный режим
-  sliding_window: 50            # Размер скользящего окна N
-  fallback_penalty: -10.0        # Штраф за активацию резервного планировщика
+  error_threshold: 5.0
+  sliding_window: 50
+  fallback_penalty: -10.0
 
-# --- Обучение ---
 training:
   num_episodes: 3000
-  update_every_k_steps: 10      # K - частота обновления модели
-  num_updates_per_step: 4       # Число обновлений за раз
-  eval_every: 50                # Оценка каждые N эпизодов
-  save_every: 100               # Сохранение модели
+  update_every_k_steps: 10
+  num_updates_per_step: 4
+  eval_every: 50
+  save_every: 50  # Сохранение модели каждые N эпизодов
   log_dir: "logs"
   model_dir: "models"
   seed: 42
   use_one_seed: true
 
-# --- Визуализация ---
 visualization:
   enabled: true
-  render_every: 10              # Рендер каждые N эпизодов
+  render_every: 10  # Построение графиков каждые N эпизодов
   save_plots: true
   plot_dir: "plots"
