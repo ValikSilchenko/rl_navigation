@@ -1,9 +1,3 @@
-"""
-Диспетчер планировщиков и механизм безопасности.
-Управляет выбором, переключением и вызовом планировщиков,
-контролирует качество модели мира.
-"""
-
 import math
 from collections import deque
 from typing import Dict, List, Optional, Tuple
@@ -33,13 +27,12 @@ class Dispatcher:
     6. При превышении порога — переходит в безопасный режим (только DWA).
     """
 
-    # Соответствие индексов действий и классов планировщиков
     PLANNER_CLASSES = {
-        0: AStarPlanner,  # a₁: A*
-        1: DStarLitePlanner,  # a₂: D* Lite
-        2: RRTStarPlanner,  # a₃: RRT*
-        3: DWAPlanner,  # a₄: DWA
-        4: TEBPlanner,  # a₅: TEB
+        0: AStarPlanner,
+        1: DStarLitePlanner,
+        2: RRTStarPlanner,
+        3: DWAPlanner,
+        4: TEBPlanner,
     }
 
     PLANNER_NAMES = {
@@ -50,26 +43,23 @@ class Dispatcher:
         4: "TEB",
     }
 
-    DWA_INDEX = 3  # Индекс DWA для резервного режима
+    DWA_INDEX = 3
 
     def __init__(self, config: Config, world_model: Optional[WorldModel] = None):
         self.config = config
         self.world_model = world_model
         self.disp_config = config.dispatcher
 
-        # Словарь инстанцированных планировщиков
         self.planners: Dict[int, BasePlanner] = {}
         self.current_action: int = -1
         self.prev_action: int = -1
 
-        # Механизм безопасности
         self.error_history: deque = deque(
             maxlen=self.disp_config.sliding_window
         )
         self.safe_mode: bool = False
         self.safe_mode_steps: int = 0
 
-        # Статистика
         self.fallback_count: int = 0
         self.planner_usage: Dict[int, int] = {i: 0 for i in range(5)}
         self.total_steps: int = 0
@@ -81,8 +71,6 @@ class Dispatcher:
         robot_limits: Dict[str, float],
     ):
         """
-        Инициализирует все планировщики с текущей картой и целью.
-
         Args:
             static_map: двумерный numpy-массив карты
             goal: (x, y) координаты цели
@@ -108,11 +96,9 @@ class Dispatcher:
         current_state: Dict,
     ) -> Tuple[float, float, float]:
         """
-        Выполняет диспетчеризацию: выбирает планировщик, получает команду.
-
         Args:
             action: индекс выбранного планировщика (0..4)
-            current_state: словарь состояния робота (ненормализованный)
+            current_state: словарь состояния робота
 
         Returns:
             (v, omega, penalty) — скорости и дополнительный штраф
@@ -120,24 +106,20 @@ class Dispatcher:
         self.total_steps += 1
         penalty = 0.0
 
-        # Проверка безопасного режима
         if self.safe_mode:
             action = self.DWA_INDEX
             self.safe_mode_steps += 1
 
-        # Переключение планировщика
         if action != self.current_action:
             self.prev_action = self.current_action
             self.current_action = action
             if action in self.planners:
                 self.planners[action].reset(self.static_map, self.goal)
 
-        # Вызов планировщика
         self.planner_usage[action] = self.planner_usage.get(action, 0) + 1
         result = self.planners[action].plan(current_state)
 
         if result is None:
-            # Планировщик не нашёл путь — резервный DWA
             self.fallback_count += 1
             penalty += self.disp_config.fallback_penalty
 
@@ -146,7 +128,6 @@ class Dispatcher:
                 result = self.planners[self.DWA_INDEX].plan(current_state)
 
             if result is None:
-                # Даже DWA не может — аварийная остановка
                 result = (0.0, 0.0)
 
         v, omega = result
@@ -159,7 +140,6 @@ class Dispatcher:
         next_state: np.ndarray,
     ):
         """
-        Обновляет механизм безопасности.
         Вычисляет ошибку прогноза модели и управляет безопасным режимом.
 
         Args:
@@ -175,7 +155,6 @@ class Dispatcher:
         )
         self.error_history.append(error)
 
-        # Скользящее среднее
         if len(self.error_history) >= self.disp_config.sliding_window:
             avg_error = np.mean(list(self.error_history))
 
@@ -186,13 +165,11 @@ class Dispatcher:
                 self.safe_mode = False
 
     def get_current_error(self) -> float:
-        """Возвращает текущую среднюю ошибку модели."""
         if len(self.error_history) == 0:
             return 0.0
         return float(np.mean(list(self.error_history)))
 
     def get_stats(self) -> Dict:
-        """Возвращает статистику диспетчера."""
         return {
             "safe_mode": self.safe_mode,
             "fallback_count": self.fallback_count,
@@ -205,7 +182,6 @@ class Dispatcher:
         }
 
     def reset_stats(self):
-        """Сбрасывает статистику для нового эпизода."""
         self.current_action = -1
         self.prev_action = -1
         self.safe_mode_steps = 0
