@@ -1,10 +1,3 @@
-"""
-Модель мира на основе RSSM (Recurrent State-Space Model) из DreamerV3.
-Включает GRU-ячейку, дискретную латентную переменную с Gumbel-Softmax,
-априорное и апостериорное распределения, выходные головы для состояния и
-вознаграждения.
-"""
-
 import math
 from typing import Dict, Optional, Tuple
 
@@ -18,12 +11,6 @@ from config import Config
 
 
 class RSSSMPrior(nn.Module):
-    """
-    Априорное распределение p(z_t | h_t).
-    Принимает детерминированное скрытое состояние GRU и выдаёт логиты
-    для дискретной латентной переменной.
-    """
-
     def __init__(self, hidden_size: int, z_categories: int, z_classes: int,
                  fc_hidden: int):
         super().__init__()
@@ -49,11 +36,6 @@ class RSSSMPrior(nn.Module):
 
 
 class RSSMPosterior(nn.Module):
-    """
-    Апостериорное распределение q(z_t | h_t, s_t).
-    Принимает h_t и текущее реальное состояние, выдаёт логиты.
-    """
-
     def __init__(self, hidden_size: int, state_dim: int,
                  z_categories: int, z_classes: int, fc_hidden: int):
         super().__init__()
@@ -82,10 +64,7 @@ class RSSMPosterior(nn.Module):
 
 class StateDecoder(nn.Module):
     """
-    Декодер состояния. Предсказывает следующее состояние из (h_t, z_t).
-
-    Для непрерывных компонент — предсказывает μ и log σ².
-    Для бинарных компонент (сетка занятости) — предсказывает логиты.
+    Декодер состояния.
     """
 
     def __init__(
@@ -104,7 +83,6 @@ class StateDecoder(nn.Module):
 
         input_dim = hidden_size + z_dim
 
-        # Непрерывная голова: предсказываем μ и log σ² для каждой компоненты
         self.continuous_net = nn.Sequential(
             nn.Linear(input_dim, fc_hidden),
             nn.ELU(),
@@ -114,7 +92,6 @@ class StateDecoder(nn.Module):
         self.continuous_mu = nn.Linear(fc_hidden, n_continuous)
         self.continuous_logvar = nn.Linear(fc_hidden, n_continuous)
 
-        # Бинарная голова: логиты для бинарных компонент
         self.binary_net = nn.Sequential(
             nn.Linear(input_dim, fc_hidden),
             nn.ELU(),
@@ -134,19 +111,14 @@ class StateDecoder(nn.Module):
         """
         inp = torch.cat([h, z_flat], dim=-1)
 
-        # Непрерывные
         cont_feat = self.continuous_net(inp)
         cont_mu = self.continuous_mu(cont_feat)
         cont_logvar = self.continuous_logvar(cont_feat)
 
-        # Бинарные
         bin_logits = self.binary_net(inp)
 
-        # Собираем полное предсказание состояния
-        # Непрерывные: используем mu как точечную оценку
-        # Бинарные: sigmoid(logits) -> map to [-1, 1]
         bin_probs = torch.sigmoid(bin_logits)
-        bin_normalized = bin_probs * 2.0 - 1.0  # [0,1] -> [-1, 1]
+        bin_normalized = bin_probs * 2.0 - 1.0
 
         state_pred = torch.cat([cont_mu, bin_normalized], dim=-1)
 
@@ -159,8 +131,6 @@ class StateDecoder(nn.Module):
 
 
 class RewardDecoder(nn.Module):
-    """Декодер вознаграждения. Предсказывает скаляр r' из (h_t, z_t)."""
-
     def __init__(self, hidden_size: int, z_dim: int, fc_hidden: int):
         super().__init__()
         self.net = nn.Sequential(
@@ -172,14 +142,13 @@ class RewardDecoder(nn.Module):
         )
 
     def forward(self, h: torch.Tensor, z_flat: torch.Tensor) -> torch.Tensor:
-        """Returns: (batch, 1)"""
         inp = torch.cat([h, z_flat], dim=-1)
         return self.net(inp)
 
 
 class RSSM(nn.Module):
     """
-    Recurrent State-Space Model (RSSM) из DreamerV3.
+    Recurrent State-Space Model.
 
     Компоненты:
     - GRU ячейка для детерминированного состояния h_t
@@ -187,9 +156,6 @@ class RSSM(nn.Module):
     - Posterior network q(z_t | h_t, s_t)
     - State decoder
     - Reward decoder
-
-    Дискретная латентная переменная z_t моделируется как набор
-    z_categories независимых категориальных распределений по z_classes.
     """
 
     def __init__(self, config: Config):
@@ -205,28 +171,17 @@ class RSSM(nn.Module):
         self.num_actions = config.mpc.num_actions
         self.fc_hidden = wm.fc_hidden
 
-        # Индексы непрерывных и бинарных компонент состояния
         n = config.environment.local_grid_size
         m = config.environment.n_dynamic_objects
-        # Непрерывные: pos(3) + vel(2) + goal(3) + dynamic_obj(4*m) = 8 + 4m
         self.n_continuous = 3 + 2 + 3 + 4 * m
-        # Бинарные: n*n (локальная сетка)
         self.n_binary = n * n
-        # Индексы разделения в векторе состояния
         self.cont_end = 3 + 2 + 3  # = 8
         self.bin_start = self.cont_end
         self.bin_end = self.cont_end + self.n_binary
-        # Остальные — динамические объекты (непрерывные)
-        # Общий порядок: [pos(3), vel(2), goal(3), grid(n*n), dyn_obj(4*m)]
-        # Переупорядочим для decoder: сначала все непрерывные, потом бинарные
-        # Но в исходном векторе: [cont1(8), bin(n*n), cont2(4*m)]
-        # Для декодера объединяем: cont = 8+4*m, bin = n*n
 
-        # GRU вход: z_t-1 (flattened) + action one-hot
         gru_input_dim = self.z_dim + self.num_actions
         self.gru = nn.GRUCell(gru_input_dim, self.hidden_size)
 
-        # Prior и Posterior
         self.prior = RSSSMPrior(
             self.hidden_size, self.z_categories, self.z_classes, self.fc_hidden
         )
@@ -235,7 +190,6 @@ class RSSM(nn.Module):
             self.z_classes, self.fc_hidden
         )
 
-        # Декодеры
         self.state_decoder = StateDecoder(
             self.hidden_size, self.z_dim, self.state_dim,
             self.n_continuous, self.n_binary, self.fc_hidden
@@ -244,7 +198,6 @@ class RSSM(nn.Module):
             self.hidden_size, self.z_dim, self.fc_hidden
         )
 
-        # Температура Gumbel-Softmax
         self.gumbel_tau = wm.gumbel_tau
         self.gumbel_tau_min = wm.gumbel_tau_min
         self.gumbel_tau_decay = wm.gumbel_tau_decay
@@ -268,9 +221,6 @@ class RSSM(nn.Module):
         current_state: torch.Tensor,
     ) -> Dict[str, torch.Tensor]:
         """
-        Один шаг наблюдения: вычисляет h_t, prior и posterior z_t.
-        Используется при обучении (когда доступно реальное состояние).
-
         Args:
             prev_h: (batch, hidden_size) — предыдущее скрытое состояние GRU
             prev_z_flat: (batch, z_dim) — предыдущая латентная переменная (flat)
@@ -286,28 +236,18 @@ class RSSM(nn.Module):
                 'z_onehot': (batch, z_categories, z_classes)
         """
         batch_size = prev_h.shape[0]
-        device = prev_h.device
 
-        # One-hot кодировка действия
         action_onehot = F.one_hot(
             prev_action.long(), num_classes=self.num_actions
-        ).float()  # (batch, num_actions)
+        ).float()
 
-        # Вход GRU: конкатенация z_{t-1} и a_{t-1}
         gru_input = torch.cat([prev_z_flat, action_onehot], dim=-1)
-
-        # Детерминированное скрытое состояние
-        h = self.gru(gru_input, prev_h)  # (batch, hidden_size)
-
-        # Априорное распределение
-        prior_logits = self.prior(h)  # (batch, z_categories, z_classes)
-
-        # Апостериорное распределение
+        h = self.gru(gru_input, prev_h)
+        prior_logits = self.prior(h)
         posterior_logits = self.posterior(h, current_state)
 
-        # Сэмплирование z из posterior с Gumbel-Softmax
         z_onehot = self._gumbel_softmax_sample(posterior_logits)
-        z_flat = z_onehot.view(batch_size, -1)  # (batch, z_dim)
+        z_flat = z_onehot.view(batch_size, -1)
 
         return {
             "h": h,
@@ -324,9 +264,6 @@ class RSSM(nn.Module):
         action: torch.Tensor,
     ) -> Dict[str, torch.Tensor]:
         """
-        Один шаг воображения: предсказывает h_t и z_t из prior.
-        Используется при MPC (без доступа к реальному состоянию).
-
         Args:
             prev_h: (batch, hidden_size)
             prev_z_flat: (batch, z_dim)
@@ -336,7 +273,6 @@ class RSSM(nn.Module):
             dict с ключами 'h', 'z_flat', 'prior_logits'
         """
         batch_size = prev_h.shape[0]
-        device = prev_h.device
 
         action_onehot = F.one_hot(
             action.long(), num_classes=self.num_actions
@@ -347,7 +283,6 @@ class RSSM(nn.Module):
 
         prior_logits = self.prior(h)
 
-        # Сэмплирование из prior
         z_onehot = self._gumbel_softmax_sample(prior_logits)
         z_flat = z_onehot.view(batch_size, -1)
 
@@ -361,8 +296,6 @@ class RSSM(nn.Module):
         self, h: torch.Tensor, z_flat: torch.Tensor
     ) -> Dict[str, torch.Tensor]:
         """
-        Декодирует предсказание состояния и вознаграждения.
-
         Args:
             h: (batch, hidden_size)
             z_flat: (batch, z_dim)
@@ -371,16 +304,14 @@ class RSSM(nn.Module):
             dict с ключами от state_decoder + 'reward_pred'
         """
         state_out = self.state_decoder(h, z_flat)
-        reward_pred = self.reward_decoder(h, z_flat)  # (batch, 1)
-        state_out["reward_pred"] = reward_pred.squeeze(-1)  # (batch,)
+        reward_pred = self.reward_decoder(h, z_flat)
+        state_out["reward_pred"] = reward_pred.squeeze(-1)
         return state_out
 
     def _gumbel_softmax_sample(
         self, logits: torch.Tensor
     ) -> torch.Tensor:
         """
-        Семплирование с Gumbel-Softmax (Straight-Through).
-
         Args:
             logits: (batch, z_categories, z_classes)
 
@@ -388,17 +319,13 @@ class RSSM(nn.Module):
             one-hot samples: (batch, z_categories, z_classes)
         """
         batch_size = logits.shape[0]
-        # Применяем Gumbel-Softmax к каждой категории
-        # Reshape: (batch * z_categories, z_classes)
         flat_logits = logits.view(-1, self.z_classes)
 
-        # Straight-through Gumbel-Softmax
         soft = F.gumbel_softmax(flat_logits, tau=self.gumbel_tau, hard=True)
 
         return soft.view(batch_size, self.z_categories, self.z_classes)
 
     def decay_temperature(self):
-        """Уменьшает температуру Gumbel-Softmax."""
         self.gumbel_tau = max(
             self.gumbel_tau_min,
             self.gumbel_tau * self.gumbel_tau_decay
@@ -406,11 +333,6 @@ class RSSM(nn.Module):
 
 
 class WorldModel:
-    """
-    Обёртка над RSSM для обучения и инференса.
-    Управляет оптимизатором, вычисляет функции потерь.
-    """
-
     def __init__(self, config: Config, device: torch.device):
         self.config = config
         self.device = device
@@ -421,27 +343,22 @@ class WorldModel:
             self.rssm.parameters(), lr=self.wm_config.learning_rate
         )
 
-        # Индексы разделения непрерывных и бинарных компонент
         n = config.environment.local_grid_size
         m = config.environment.n_dynamic_objects
-        self.cont_indices_1 = list(range(0, 8))  # pos(3)+vel(2)+goal(3)
+        self.cont_indices_1 = list(range(0, 8))
         self.bin_indices = list(range(8, 8 + n * n))
         self.cont_indices_2 = list(range(8 + n * n, 8 + n * n + 4 * m))
         self.cont_indices = self.cont_indices_1 + self.cont_indices_2
         self.n_continuous = len(self.cont_indices)
         self.n_binary = n * n
 
-        # Нормирующие множители для потерь (начальные значения)
         self.alpha_cont = 1.0
         self.alpha_bin = 1.0
 
-        # Счётчик обновлений
         self.update_count = 0
 
     def train_step(self, batch: Dict[str, torch.Tensor]) -> Dict[str, float]:
         """
-        Один шаг обучения модели мира.
-
         Args:
             batch: dict с ключами 'states', 'actions', 'rewards', 'dones'
                    states: (batch, seq_len+1, state_dim)
@@ -454,15 +371,13 @@ class WorldModel:
         """
         self.rssm.train()
 
-        states = batch["states"]  # (B, T+1, S)
-        actions = batch["actions"]  # (B, T)
-        rewards = batch["rewards"]  # (B, T)
-        dones = batch["dones"]  # (B, T)
+        states = batch["states"]
+        actions = batch["actions"]
+        rewards = batch["rewards"]
 
         B, T = actions.shape
         device = states.device
 
-        # Инициализация скрытых состояний
         init = self.rssm.initial_state(B, device)
         h = init["h"]
         z_flat = init["z_flat"]
@@ -472,7 +387,6 @@ class WorldModel:
         total_kl_loss = 0.0
         total_reward_loss = 0.0
 
-        # Прямой проход по последовательности
         all_h = []
         all_z_flat = []
         all_prior_logits = []
@@ -495,10 +409,8 @@ class WorldModel:
             all_prior_logits.append(obs_out["prior_logits"])
             all_posterior_logits.append(obs_out["posterior_logits"])
 
-            # Декодирование
             decoded = self.rssm.decode(h, z_flat)
 
-            # --- Одношаговая потеря L_step ---
             target_state = states[:, t + 1] if t + 1 <= T else states[:, t]
             state_loss = self._state_loss(decoded, target_state)
             reward_loss = F.mse_loss(decoded["reward_pred"], rewards[:, t])
@@ -507,14 +419,11 @@ class WorldModel:
             total_step_loss += step_loss
             total_reward_loss += reward_loss.item()
 
-            # --- KL дивергенция между posterior и prior ---
             kl = self._kl_divergence(
                 obs_out["posterior_logits"], obs_out["prior_logits"]
             )
             total_kl_loss += kl
 
-        # --- Многошаговая потеря L_rollout ---
-        # Запускаем imagination rollout из случайного шага
         H = min(self.wm_config.rollout_horizon, T - 1)
         if H > 0 and T > 1:
             rollout_start = np.random.randint(0, max(1, T - H))
@@ -531,10 +440,8 @@ class WorldModel:
                 rollout_h = imagine_out["h"]
                 rollout_z = imagine_out["z_flat"]
 
-                # Декодируем предсказание
                 decoded = self.rssm.decode(rollout_h, rollout_z)
 
-                # Целевое состояние
                 target_idx = min(t_idx + 1, T)
                 target_state = states[:, target_idx]
 
@@ -544,21 +451,17 @@ class WorldModel:
 
             total_rollout_loss /= max(H, 1)
 
-        # Полная потеря
         total_loss = (
                 total_step_loss / T +
                 self.wm_config.beta_rollout * total_rollout_loss +
-                0.1 * total_kl_loss / T  # Вес KL для регуляризации
+                0.1 * total_kl_loss / T
         )
 
-        # Обратное распространение
         self.optimizer.zero_grad()
         total_loss.backward()
-        # Gradient clipping
         torch.nn.utils.clip_grad_norm_(self.rssm.parameters(), max_norm=100.0)
         self.optimizer.step()
 
-        # Уменьшение температуры
         self.rssm.decay_temperature()
         self.update_count += 1
 
@@ -579,12 +482,6 @@ class WorldModel:
     def _state_loss(
         self, decoded: Dict[str, torch.Tensor], target: torch.Tensor
     ) -> torch.Tensor:
-        """
-        Вычисляет ошибку предсказания состояния.
-
-        L_s = Σ_cont α_i (s_i - s'_i)² + Σ_bin α_j BCE(s_j, s'_j)
-        """
-        # Извлечь непрерывные компоненты из целевого вектора
         target_cont = torch.cat([
             target[:, self.cont_indices_1[0]:self.cont_indices_1[-1] + 1],
             target[:, self.cont_indices_2[0]:self.cont_indices_2[-1] + 1]
@@ -592,17 +489,14 @@ class WorldModel:
                                                     device=target.device)
         ], dim=-1)
 
-        # Бинарные компоненты ([-1, 1] -> [0, 1])
         target_bin = target[:, self.bin_indices[0]:self.bin_indices[-1] + 1]
-        target_bin_01 = (target_bin + 1.0) / 2.0  # [-1,1] -> [0,1]
+        target_bin_01 = (target_bin + 1.0) / 2.0
         target_bin_01 = torch.clamp(target_bin_01, 0.0, 1.0)
 
-        # Непрерывная потеря (MSE)
         cont_loss = self.alpha_cont * F.mse_loss(
             decoded["cont_mu"], target_cont
         )
 
-        # Бинарная потеря (BCE)
         bin_loss = self.alpha_bin * F.binary_cross_entropy_with_logits(
             decoded["bin_logits"], target_bin_01
         )
@@ -614,19 +508,12 @@ class WorldModel:
         posterior_logits: torch.Tensor,
         prior_logits: torch.Tensor,
     ) -> torch.Tensor:
-        """
-        KL дивергенция между апостериорным и априорным распределениями.
-        Для дискретных категориальных распределений.
-
-        KL(q || p) = Σ q(z) log(q(z) / p(z))
-        """
-        q = F.softmax(posterior_logits, dim=-1)  # (B, categories, classes)
+        q = F.softmax(posterior_logits, dim=-1)
         log_q = F.log_softmax(posterior_logits, dim=-1)
         log_p = F.log_softmax(prior_logits, dim=-1)
 
-        # KL для каждой категории, затем сумма
-        kl = (q * (log_q - log_p)).sum(dim=-1)  # (B, categories)
-        kl = kl.sum(dim=-1).mean()  # Среднее по батчу
+        kl = (q * (log_q - log_p)).sum(dim=-1)
+        kl = kl.sum(dim=-1).mean()
 
         return kl
 
@@ -637,9 +524,6 @@ class WorldModel:
         next_state: np.ndarray,
     ) -> float:
         """
-        Вычисляет ошибку прогноза модели на одном переходе.
-        Используется диспетчером для контроля качества.
-
         Returns:
             скалярная ошибка (MSE по всему вектору)
         """
@@ -650,13 +534,11 @@ class WorldModel:
             ns = torch.FloatTensor(next_state).unsqueeze(0).to(self.device)
 
             init = self.rssm.initial_state(1, self.device)
-            # Наблюдаем текущее состояние
             obs_out = self.rssm.observe_step(
                 init["h"], init["z_flat"],
                 torch.zeros(1, dtype=torch.long, device=self.device),
                 s
             )
-            # Воображаем один шаг
             imagine_out = self.rssm.imagine_step(
                 obs_out["h"], obs_out["z_flat"], a
             )
@@ -674,8 +556,6 @@ class WorldModel:
         action: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
-        Один шаг imagination + decode для MPC.
-
         Returns:
             (reward_pred, new_h, new_z_flat)
         """
@@ -687,8 +567,6 @@ class WorldModel:
         self, state: torch.Tensor
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
-        Кодирует состояние в (h, z_flat) используя posterior.
-
         Args:
             state: (batch, state_dim)
         Returns:
@@ -704,7 +582,6 @@ class WorldModel:
         return obs_out["h"], obs_out["z_flat"]
 
     def save(self, path: str):
-        """Сохраняет параметры модели."""
         torch.save({
             "rssm_state_dict": self.rssm.state_dict(),
             "optimizer_state_dict": self.optimizer.state_dict(),
@@ -713,7 +590,6 @@ class WorldModel:
         }, path)
 
     def load(self, path: str):
-        """Загружает параметры модели."""
         checkpoint = torch.load(path, map_location=self.device)
         self.rssm.load_state_dict(checkpoint["rssm_state_dict"])
         self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
