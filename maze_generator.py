@@ -53,10 +53,7 @@ def generate_maze(
     grid = _build_maze_dfs(grid_size, corridor_cells, rng)
     _ensure_connectivity(grid)
 
-    _place_static_obstacles(
-        grid, num_static_obstacles, safe_margin_cells, cell_size,
-        robot_radius, safety_distance, rng,
-    )
+    _place_static_obstacles(grid, num_static_obstacles, safe_margin_cells, rng)
 
     return grid
 
@@ -400,9 +397,6 @@ def _place_static_obstacles(
     grid: np.ndarray,
     count: int,
     safe_margin_cells: int,
-    cell_size: float,
-    robot_radius: float,
-    safety_distance: float,
     rng: np.random.Generator,
 ):
     free_list = list(zip(*np.where(grid == 0)))
@@ -548,7 +542,6 @@ def _measure_clearance_strip(
             if r < 0 or r >= rows or c < 0 or c >= cols:
                 return False
             if (r, c) in obs_set:
-                # Это сам планируемый объект — пропускаем
                 continue
             if grid[r, c] != 0:
                 return False

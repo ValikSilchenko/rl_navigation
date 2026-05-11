@@ -28,7 +28,6 @@ def main():
 
     args = parser.parse_args()
 
-    # Загрузка конфигурации
     print(f"[INFO] Loading config from: {args.config}")
     config = load_config(args.config)
 
