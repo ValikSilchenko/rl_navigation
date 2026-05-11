@@ -1,8 +1,3 @@
-"""
-Точка входа в систему гибридной навигации мобильного робота.
-Загружает конфигурацию и запускает обучение.
-"""
-
 import argparse
 import sys
 
@@ -37,7 +32,6 @@ def main():
     print(f"[INFO] Loading config from: {args.config}")
     config = load_config(args.config)
 
-    # Переопределения из аргументов командной строки
     if args.seed is not None:
         config.training.seed = args.seed
         print(f"[INFO] Seed overridden to: {args.seed}")
@@ -50,7 +44,6 @@ def main():
         config.visualization.enabled = False
         print("[INFO] Visualization disabled")
 
-    # Вывод информации о конфигурации
     print("\n" + "=" * 60)
     print("HYBRID NAVIGATION SYSTEM — CONFIGURATION")
     print("=" * 60)
@@ -70,7 +63,6 @@ def main():
     print(f"  Seed:                {config.training.seed}")
     print("=" * 60 + "\n")
 
-    # Запуск обучения
     try:
         train(config)
     except KeyboardInterrupt:

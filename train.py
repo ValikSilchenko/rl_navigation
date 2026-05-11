@@ -1,12 +1,10 @@
 import os
-import time
 from pathlib import Path
-from typing import Optional
 
 import numpy as np
 import torch
 
-from config import Config, load_config
+from config import Config
 from environment import NavigationEnv
 from replay_buffer import ReplayBuffer
 from world_model import WorldModel
@@ -69,8 +67,6 @@ def train(config: Config):
     print(f"{'=' * 70}\n")
 
     for episode in range(1, config.training.num_episodes + 1):
-        episode_start_time = time.time()
-
         state, info = env.reset(seed=config.training.seed + episode)
 
         logger.set_episode_env_data(
@@ -230,7 +226,6 @@ def _print_success_details(
     episode_data: dict,
     total_successes: int,
 ):
-    """Выводит подробности успешного эпизода в консоль."""
     from collections import defaultdict
 
     traj = episode_data["trajectory"]
