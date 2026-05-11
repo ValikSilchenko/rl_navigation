@@ -1,20 +1,3 @@
-"""
-Скрипт для визуальной проверки генерации лабиринтов.
-
-Показывает:
-  • Стены, статические препятствия, свободные ячейки
-  • Робот (синий круг в реальном масштабе) + направление
-  • Цель + радиус достижения
-  • Динамические объекты + вектор скорости
-  • Контур робота в нескольких точках для оценки проходимости
-
-Запуск:
-    python test_maze_render.py                           # 4 карты
-    python test_maze_render.py --num 9 --seed 100        # 9 карт
-    python test_maze_render.py --save maps.png           # сохранить
-    python test_maze_render.py --grid-size 60 --robot-radius 0.4
-"""
-
 import argparse
 import math
 import sys
@@ -37,7 +20,6 @@ from environment import NavigationEnv
 
 
 def _draw_robot_ghost(ax, x, y, radius, color="dodgerblue", alpha=0.15):
-    """Рисует полупрозрачный контур робота (для оценки проходимости)."""
     c = plt.Circle((x, y), radius, fill=True, facecolor=color,
                     edgecolor="none", alpha=alpha, zorder=6)
     ax.add_patch(c)
@@ -50,36 +32,29 @@ def render_single_map(
     seed: int,
     show_ghosts: bool = True,
 ):
-    """
-    Сбрасывает среду, рисует карту на осях matplotlib.
-    """
     state, info = env.reset(seed=seed)
     grid = env.get_static_map()
     cs = env.cell_size
     gs = env.grid_size
     rr = env.robot_radius
 
-    # ---- RGB-карта ----
     rgb = np.ones((gs, gs, 3), dtype=np.float64)
-    rgb[grid == 1] = [0.22, 0.22, 0.22]      # стены
-    rgb[grid == 2] = [0.72, 0.38, 0.12]      # препятствия
+    rgb[grid == 1] = [0.22, 0.22, 0.22]
+    rgb[grid == 2] = [0.72, 0.38, 0.12]
 
     extent = [0, gs * cs, gs * cs, 0]
     ax.imshow(rgb, origin="upper", extent=extent, interpolation="nearest")
 
-    # ---- Тонкая сетка ----
     for i in range(gs + 1):
         ax.axhline(y=i * cs, color="gray", linewidth=0.12, alpha=0.35)
         ax.axvline(x=i * cs, color="gray", linewidth=0.12, alpha=0.35)
 
-    # ---- Робот ----
     rx, ry, rtheta = env.robot_x, env.robot_y, env.robot_theta
     robot_patch = plt.Circle(
         (rx, ry), rr, color="dodgerblue", alpha=0.85, zorder=10,
     )
     ax.add_patch(robot_patch)
 
-    # Стрелка направления
     arr_len = rr * 2.2
     ax.annotate(
         "", xy=(rx + arr_len * math.cos(rtheta),
@@ -89,7 +64,6 @@ def render_single_map(
         zorder=11,
     )
 
-    # ---- «Призраки» робота вдоль проходов для оценки масштаба ----
     if show_ghosts:
         free_cells = list(zip(*np.where(grid == 0)))
         if len(free_cells) > 20:
@@ -100,7 +74,6 @@ def render_single_map(
                 gy = (gr + 0.5) * cs
                 _draw_robot_ghost(ax, gx, gy, rr)
 
-    # ---- Цель ----
     gx, gy = env.goal_x, env.goal_y
     ax.plot(gx, gy, marker="*", color="limegreen", markersize=16,
             markeredgecolor="darkgreen", markeredgewidth=0.8, zorder=10)
@@ -110,7 +83,6 @@ def render_single_map(
     )
     ax.add_patch(goal_circle)
 
-    # ---- Динамические объекты ----
     for obj in env.dynamic_objects:
         ox, oy = obj["x"], obj["y"]
         ax.plot(ox, oy, "o", color="red", markersize=7,
@@ -124,7 +96,6 @@ def render_single_map(
                 zorder=11,
             )
 
-    # ---- Статистика ----
     n_walls = int(np.sum(grid == 1))
     n_obs = int(np.sum(grid == 2))
     n_free = int(np.sum(grid == 0))
@@ -157,7 +128,6 @@ def render_maps(
     robot_radius_override: float = 0.0,
     show_ghosts: bool = True,
 ):
-    """Генерирует и показывает/сохраняет набор карт."""
     config = load_config(config_path)
 
     if grid_size_override > 0:
@@ -167,7 +137,6 @@ def render_maps(
     if robot_radius_override > 0:
         config.robot.radius = robot_radius_override
 
-    # Раскладка subplot-ов
     if num_maps == 1:
         rows, cols = 1, 1
     elif num_maps <= 2:
@@ -235,7 +204,6 @@ def render_maps(
             else:
                 ax.axis("off")
 
-    # Общая легенда
     legend_elements = [
         mpatches.Patch(facecolor="white", edgecolor="gray", label="Free space"),
         mpatches.Patch(facecolor=[0.22, 0.22, 0.22], label="Walls"),
@@ -246,9 +214,11 @@ def render_maps(
                     markersize=12, label="Goal"),
         plt.Line2D([0], [0], marker="o", color="w", markerfacecolor="red",
                     markersize=8, label="Dynamic object"),
-        mpatches.Patch(facecolor="dodgerblue", alpha=0.2,
-                       label="Robot ghost (passage check)"),
     ]
+    if show_ghosts:
+        legend_elements.append(mpatches.Patch(facecolor="dodgerblue", alpha=0.2,
+                       label="Robot ghost (passage check)"))
+
     fig.legend(
         handles=legend_elements, loc="lower center", ncol=4,
         fontsize=8, framealpha=0.9, bbox_to_anchor=(0.5, -0.01),

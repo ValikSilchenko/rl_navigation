@@ -22,14 +22,12 @@ class ReplayBuffer:
         self.size = 0
         self.pos = 0
 
-        # Хранилища
         self.states = np.zeros((capacity, state_dim), dtype=np.float32)
         self.actions = np.zeros(capacity, dtype=np.int64)
         self.next_states = np.zeros((capacity, state_dim), dtype=np.float32)
         self.rewards = np.zeros(capacity, dtype=np.float32)
         self.dones = np.zeros(capacity, dtype=np.bool_)
 
-        # Для хранения границ эпизодов
         self.episode_starts: List[int] = []
         self.episode_lengths: List[int] = []
         self._current_episode_start: int = 0
