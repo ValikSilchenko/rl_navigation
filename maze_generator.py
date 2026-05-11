@@ -1,22 +1,5 @@
 """
 Генерация лабиринта на основе Randomized DFS (Recursive Backtracker).
-
-Алгоритм:
-1. Создаётся сетка, полностью заполненная стенами.
-2. Randomized DFS «прорезает» коридоры, ширина которых зависит от размера робота.
-3. Расставляются статические препятствия (значение 2) в проходах.
-   Каждое препятствие проверяется: робот должен иметь возможность проехать
-   рядом с ним с учётом своего радиуса и безопасного расстояния.
-4. После каждой модификации проверяется связность И проходимость
-   для робота реального размера.
-
-Ключевые параметры:
-    robot_radius        — радиус робота (м)
-    safety_distance     — безопасное расстояние от поверхности робота до препятствия (м);
-                          учитывается с обеих сторон (×2 в формуле ширины прохода)
-    cell_size           — размер одной ячейки сетки (м)
-    grid_size           — размер сетки N×N
-    num_static_obstacles— количество дополнительных препятствий в проходах
 """
 
 from __future__ import annotations
@@ -27,10 +10,6 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
-
-# ---------------------------------------------------------------------------
-#  Публичный API
-# ---------------------------------------------------------------------------
 
 def generate_maze(
     grid_size: int,
@@ -50,12 +29,6 @@ def generate_maze(
         1 — стена
         2 — статическое препятствие
 
-    Гарантии:
-        • Все ячейки == 0 образуют одну связную компоненту.
-        • Робот (окружность robot_radius + safety_distance) может проехать
-          между любыми двумя свободными точками.
-        • Каждое препятствие оставляет достаточно места для проезда робота.
-
     Returns:
         np.ndarray shape (grid_size, grid_size), dtype int32
     """
@@ -65,21 +38,11 @@ def generate_maze(
     if safety_distance <= 0:
         safety_distance = robot_radius * 0.2
 
-    # ------------------------------------------------------------------
-    # safe_margin — минимальное расстояние (в метрах) от ЦЕНТРА робота
-    # до ближайшей стены/препятствия, чтобы робот мог проехать.
-    # safe_margin = robot_radius + safety_distance
-    #
-    # Минимальная ширина прохода (в метрах) =
-    #   2 * safe_margin = 2 * (robot_radius + safety_distance)
-    # ------------------------------------------------------------------
     safe_margin_m = robot_radius + safety_distance
     full_clearance_m = 2.0 * safe_margin_m
 
-    # safe_margin в ячейках (округляем вверх)
     safe_margin_cells = int(math.ceil(safe_margin_m / cell_size))
 
-    # Ширина коридора в ячейках (должна быть ≥ full_clearance_m / cell_size)
     corridor_cells = max(
         min_passage_width,
         int(math.ceil(full_clearance_m / cell_size)) + 1,
@@ -87,15 +50,9 @@ def generate_maze(
     if corridor_cells % 2 == 0:
         corridor_cells += 1
 
-    # ------------------------------------------------------------------
-    # Строим лабиринт
-    # ------------------------------------------------------------------
     grid = _build_maze_dfs(grid_size, corridor_cells, rng)
     _ensure_connectivity(grid)
 
-    # ------------------------------------------------------------------
-    # Расставляем препятствия с проверкой проходимости для робота
-    # ------------------------------------------------------------------
     _place_static_obstacles(
         grid, num_static_obstacles, safe_margin_cells, cell_size,
         robot_radius, safety_distance, rng,
@@ -113,12 +70,6 @@ def find_free_positions(
     min_distance_cells: int = 10,
     rng: Optional[np.random.Generator] = None,
 ) -> List[Tuple[int, int]]:
-    """
-    Выбирает ``num_positions`` свободных ячеек, в которых:
-      - grid == 0
-      - расстояние до ближайшей стены/препятствия ≥ safe_margin_cells
-      - манхэттенское расстояние между выбранными ≥ min_distance_cells
-    """
     if rng is None:
         rng = np.random.default_rng()
 
@@ -171,20 +122,11 @@ def find_free_positions(
     return selected[:num_positions]
 
 
-# ---------------------------------------------------------------------------
-#  Randomized DFS
-# ---------------------------------------------------------------------------
-
 def _build_maze_dfs(
     grid_size: int,
     corridor_width: int,
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """
-    Строит лабиринт Randomized DFS на «мета-сетке».
-    Мета-ячейка = corridor_width × corridor_width свободных ячеек.
-    Стены между мета-ячейками = 1 ячейка.
-    """
     grid = np.ones((grid_size, grid_size), dtype=np.int32)
 
     step = corridor_width + 1
@@ -262,12 +204,7 @@ def _build_maze_dfs(
     return grid
 
 
-# ---------------------------------------------------------------------------
-#  Связность
-# ---------------------------------------------------------------------------
-
 def _ensure_connectivity(grid: np.ndarray):
-    """Гарантирует одну связную компоненту среди ячеек grid == 0."""
     free_cells = np.argwhere(grid == 0)
     if len(free_cells) == 0:
         h, w = grid.shape
@@ -373,16 +310,7 @@ def _connect_components(
         grid[r, c] = 0
 
 
-# ---------------------------------------------------------------------------
-#  Карта расстояний
-# ---------------------------------------------------------------------------
-
 def _compute_distance_to_walls(grid: np.ndarray) -> np.ndarray:
-    """
-    BFS от всех стен/препятствий (grid != 0).
-    Возвращает массив: для каждой ячейки — расстояние (в ячейках)
-    до ближайшей непроходимой клетки. Для стен = 0.
-    """
     rows, cols = grid.shape
     dist = np.full((rows, cols), -1, dtype=np.int32)
     queue = deque()
@@ -405,39 +333,25 @@ def _compute_distance_to_walls(grid: np.ndarray) -> np.ndarray:
     return dist
 
 
-# ---------------------------------------------------------------------------
-#  Проверка проходимости для робота
-# ---------------------------------------------------------------------------
-
 def _is_passable_for_robot(
     grid: np.ndarray,
     safe_margin_cells: int,
 ) -> bool:
     """
     Проверяет, что робот (с учётом safe_margin_cells) может проехать
-    между любыми двумя свободными точками, где dist_to_wall ≥ safe_margin_cells.
-
-    Алгоритм:
-    1. Вычисляем карту расстояний до стен/препятствий.
-    2. Строим «проходимую» маску: ячейки, где dist ≥ safe_margin_cells и grid == 0.
-    3. Проверяем, что эта маска образует одну связную компоненту.
-
-    Если safe_margin_cells == 0, просто проверяем связность grid == 0.
+    между любыми двумя свободными точками, где dist_to_wall >= safe_margin_cells.
     """
     if safe_margin_cells <= 0:
         return _is_connected_free(grid)
 
     dist_map = _compute_distance_to_walls(grid)
 
-    # Маска ячеек, где робот может находиться
     passable = (grid == 0) & (dist_map >= safe_margin_cells)
 
     passable_cells = np.argwhere(passable)
     if len(passable_cells) == 0:
-        # Нет ни одной проходимой ячейки — но если есть свободные, это плохо
         return np.sum(grid == 0) == 0
 
-    # BFS по passable-ячейкам
     visited = np.zeros_like(grid, dtype=bool)
     sr, sc = int(passable_cells[0][0]), int(passable_cells[0][1])
     queue = deque([(sr, sc)])
@@ -459,7 +373,6 @@ def _is_passable_for_robot(
 
 
 def _is_connected_free(grid: np.ndarray) -> bool:
-    """Все ячейки grid == 0 — одна связная компонента?"""
     free = np.argwhere(grid == 0)
     if len(free) <= 1:
         return True
@@ -483,10 +396,6 @@ def _is_connected_free(grid: np.ndarray) -> bool:
     return count == len(free)
 
 
-# ---------------------------------------------------------------------------
-#  Размещение статических препятствий
-# ---------------------------------------------------------------------------
-
 def _place_static_obstacles(
     grid: np.ndarray,
     count: int,
@@ -496,18 +405,6 @@ def _place_static_obstacles(
     safety_distance: float,
     rng: np.random.Generator,
 ):
-    """
-    Размещает ``count`` статических препятствий (значение 2) в проходах.
-
-    Для КАЖДОГО препятствия выполняется тройная проверка:
-    1. Связность grid == 0 сохраняется.
-    2. Робот с учётом safe_margin может проехать рядом с препятствием
-       (проходимая зона остаётся связной).
-    3. Минимальное расстояние от препятствия до ближайшей стены
-       достаточно, чтобы робот поместился в оставшийся зазор.
-
-    Если любая проверка провалена — препятствие откатывается.
-    """
     free_list = list(zip(*np.where(grid == 0)))
     if len(free_list) < count + 20:
         return
@@ -530,16 +427,12 @@ def _place_static_obstacles(
             free_list.pop(idx)
             continue
 
-        # Не ставим на границе карты
         if (center_r <= 1 or center_r >= rows - 2
                 or center_c <= 1 or center_c >= cols - 2):
             free_list.pop(idx)
             continue
 
-        # ------------------------------------------------------------------
-        # Выбираем форму и размер препятствия (1×1, 1×2, 2×1, 2×2)
-        # ------------------------------------------------------------------
-        shapes = [(1, 1), (1, 2), (2, 1), (2, 2), (1, 1)]  # чаще 1×1
+        shapes = [(1, 1), (1, 2), (2, 1), (2, 2), (1, 1)]
         bh, bw = shapes[rng.integers(0, len(shapes))]
 
         cells_to_set = _collect_obstacle_cells(
@@ -549,40 +442,25 @@ def _place_static_obstacles(
             free_list.pop(idx)
             continue
 
-        # ------------------------------------------------------------------
-        # Предварительная проверка: рядом с каждой ячейкой препятствия
-        # должно оставаться ≥ 2 * safe_margin_cells свободных ячеек
-        # в перпендикулярном направлении (чтобы робот мог объехать).
-        # ------------------------------------------------------------------
         if not _check_local_clearance(grid, cells_to_set, safe_margin_cells):
             free_list.pop(idx)
             continue
 
-        # ------------------------------------------------------------------
-        # Ставим препятствие
-        # ------------------------------------------------------------------
         for sr, sc in cells_to_set:
             grid[sr, sc] = 2
 
-        # ------------------------------------------------------------------
-        # Проверка 1: базовая связность grid == 0
-        # ------------------------------------------------------------------
         if not _is_connected_free(grid):
             for sr, sc in cells_to_set:
                 grid[sr, sc] = 0
             free_list.pop(idx)
             continue
 
-        # ------------------------------------------------------------------
-        # Проверка 2: проходимость для робота (с учётом safe_margin)
-        # ------------------------------------------------------------------
         if not _is_passable_for_robot(grid, safe_margin_cells):
             for sr, sc in cells_to_set:
                 grid[sr, sc] = 0
             free_list.pop(idx)
             continue
 
-        # Все проверки пройдены
         placed += 1
         set_cells = set(cells_to_set)
         free_list = [p for p in free_list if p not in set_cells]
@@ -594,10 +472,6 @@ def _collect_obstacle_cells(
     bh: int, bw: int,
     rows: int, cols: int,
 ) -> List[Tuple[int, int]]:
-    """
-    Собирает список ячеек для блока препятствия bh×bw с центром (center_r, center_c).
-    Возвращает пустой список, если хотя бы одна ячейка непригодна.
-    """
     cells = []
     for dr in range(bh):
         for dc in range(bw):
@@ -615,35 +489,19 @@ def _check_local_clearance(
     obstacle_cells: List[Tuple[int, int]],
     safe_margin_cells: int,
 ) -> bool:
-    """
-    Проверяет, что вокруг планируемого препятствия останется достаточно
-    свободного пространства для проезда робота.
-
-    Для каждой ячейки препятствия проверяем: в зоне
-    (2 * safe_margin_cells + 1) × (2 * safe_margin_cells + 1) вокруг неё
-    количество свободных ячеек (grid == 0, не считая самого препятствия)
-    должно быть достаточным.
-
-    Более строгая проверка: по каждому из 4 направлений от препятствия
-    должна быть непрерывная полоса свободных ячеек шириной ≥ safe_margin_cells
-    хотя бы в одном направлении по каждой оси.
-    """
     if safe_margin_cells <= 0:
         return True
 
     rows, cols = grid.shape
     obs_set = set(obstacle_cells)
 
-    # Находим bounding box препятствия
     min_r = min(r for r, c in obstacle_cells)
     max_r = max(r for r, c in obstacle_cells)
     min_c = min(c for r, c in obstacle_cells)
     max_c = max(c for r, c in obstacle_cells)
 
-    # Проверяем зазор по 4 сторонам от bounding box
     required = safe_margin_cells
 
-    # Зазор сверху
     top_clear = _measure_clearance_strip(
         grid, obs_set,
         r_start=min_r - required, r_end=min_r,
@@ -651,7 +509,6 @@ def _check_local_clearance(
         rows=rows, cols=cols,
     )
 
-    # Зазор снизу
     bottom_clear = _measure_clearance_strip(
         grid, obs_set,
         r_start=max_r + 1, r_end=max_r + 1 + required,
@@ -659,7 +516,6 @@ def _check_local_clearance(
         rows=rows, cols=cols,
     )
 
-    # Зазор слева
     left_clear = _measure_clearance_strip(
         grid, obs_set,
         r_start=min_r, r_end=max_r + 1,
@@ -667,7 +523,6 @@ def _check_local_clearance(
         rows=rows, cols=cols,
     )
 
-    # Зазор справа
     right_clear = _measure_clearance_strip(
         grid, obs_set,
         r_start=min_r, r_end=max_r + 1,
@@ -675,10 +530,6 @@ def _check_local_clearance(
         rows=rows, cols=cols,
     )
 
-    # Робот должен иметь возможность ОБЪЕХАТЬ препятствие:
-    # нужен достаточный зазор хотя бы по одной горизонтальной
-    # И хотя бы по одной вертикальной стороне
-    # (или по двум противоположным сторонам одной оси)
     has_vertical_pass = top_clear or bottom_clear
     has_horizontal_pass = left_clear or right_clear
 
@@ -692,11 +543,6 @@ def _measure_clearance_strip(
     c_start: int, c_end: int,
     rows: int, cols: int,
 ) -> bool:
-    """
-    Проверяет, что ВСЕ ячейки в прямоугольнике [r_start:r_end, c_start:c_end]
-    свободны (grid == 0 и не в obs_set) и внутри карты.
-    Если хотя бы одна ячейка — стена, препятствие или за границей, возвращает False.
-    """
     for r in range(r_start, r_end):
         for c in range(c_start, c_end):
             if r < 0 or r >= rows or c < 0 or c >= cols:
