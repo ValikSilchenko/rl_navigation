@@ -1,11 +1,5 @@
-"""
-Планировщик D* Lite — глобальное планирование с учётом динамических изменений карты.
-Реализует упрощённую версию D* Lite на дискретной сетке.
-"""
-
 import heapq
 import math
-from collections import deque
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np

@@ -1,7 +1,3 @@
-"""
-Абстрактный базовый класс для всех планировщиков.
-"""
-
 from abc import ABC, abstractmethod
 from typing import Dict, Optional, Tuple
 
@@ -11,7 +7,6 @@ import numpy as np
 class BasePlanner(ABC):
     """
     Базовый класс планировщика.
-    Каждый планировщик получает статическую карту, цель и ограничения робота.
     """
 
     @abstractmethod
