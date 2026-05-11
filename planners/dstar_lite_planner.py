@@ -14,13 +14,6 @@ from .base_planner import BasePlanner
 
 
 class DStarLitePlanner(BasePlanner):
-    """
-    D* Lite планировщик.
-    В отличие от A*, пересчитывает путь инкрементально при обнаружении
-    изменений в карте. При каждом вызове plan() обновляет карту
-    по локальной сетке из наблюдения и корректирует путь.
-    """
-
     def __init__(
         self,
         static_map: np.ndarray,
@@ -43,7 +36,6 @@ class DStarLitePlanner(BasePlanner):
         self.path_world: List[Tuple[float, float]] = []
         self.current_waypoint_idx: int = 0
 
-        # D* Lite state
         self.km = 0  # key modifier
         self.rhs = {}
         self.g = {}
@@ -81,21 +73,18 @@ class DStarLitePlanner(BasePlanner):
             self._extract_path(start)
             self._initialized = True
 
-        # Проверяем, нужно ли перепланировать
         changed = self._detect_changes(start)
         if changed:
             self._update_and_replan(start, changed)
             self._extract_path(start)
 
         if not self.path_world or self.current_waypoint_idx >= len(self.path_world):
-            # Запасной вариант — полный пересчёт
             self._initialized = False
             return self._simple_move_to_goal(x, y, theta)
 
         return self._follow_path(x, y, theta)
 
     def _initialize(self, start: Tuple[int, int], goal: Tuple[int, int]):
-        """Инициализация D* Lite."""
         self.start = start
         self.goal_cell = goal
         self.km = 0
@@ -122,7 +111,7 @@ class DStarLitePlanner(BasePlanner):
         return (min_val + self._heuristic(self.start, s) + self.km, min_val)
 
     def _get_neighbors(self, s: Tuple[int, int]) -> List[Tuple[Tuple[int, int], float]]:
-        """Возвращает соседей с стоимостью перехода."""
+        """Возвращает соседей со стоимостью перехода."""
         neighbors = []
         for dr, dc, cost in [(-1, 0, 1), (1, 0, 1), (0, -1, 1), (0, 1, 1),
                               (-1, -1, 1.414), (-1, 1, 1.414),
@@ -134,7 +123,6 @@ class DStarLitePlanner(BasePlanner):
         return neighbors
 
     def _compute_shortest_path(self):
-        """Основной цикл D* Lite."""
         iterations = 0
         max_iter = self.rows * self.cols * 2
 
@@ -173,7 +161,6 @@ class DStarLitePlanner(BasePlanner):
                     min_rhs = val
             self.rhs[s] = min_rhs
 
-        # Удаляем из open_list (ленивое удаление)
         if self.g.get(s, float("inf")) != self.rhs.get(s, float("inf")):
             k = self._calculate_key(s)
             heapq.heappush(self.open_list, (*k, s))
@@ -181,9 +168,8 @@ class DStarLitePlanner(BasePlanner):
     def _detect_changes(
         self, start: Tuple[int, int]
     ) -> List[Tuple[int, int]]:
-        """Обнаруживает изменения в карте вокруг робота (упрощённо)."""
+        """Обнаруживает изменения в карте вокруг робота."""
         changed = []
-        # Сравниваем known_map с obstacle_map в окрестности робота
         radius = 5
         for dr in range(-radius, radius + 1):
             for dc in range(-radius, radius + 1):
@@ -199,7 +185,6 @@ class DStarLitePlanner(BasePlanner):
         start: Tuple[int, int],
         changed_cells: List[Tuple[int, int]],
     ):
-        """Инкрементальное обновление при изменениях."""
         old_start = self.start
         self.start = start
         self.km += self._heuristic(old_start, start)
@@ -212,7 +197,6 @@ class DStarLitePlanner(BasePlanner):
         self._compute_shortest_path()
 
     def _extract_path(self, start: Tuple[int, int]):
-        """Извлекает путь от start до goal."""
         self.path = []
         self.path_world = []
         self.current_waypoint_idx = 0
@@ -230,7 +214,6 @@ class DStarLitePlanner(BasePlanner):
             visited.add(current)
             self.path.append(current)
 
-            # Выбираем соседа с минимальным g + cost
             best = None
             best_cost = float("inf")
             for (n, c) in self._get_neighbors(current):
@@ -250,7 +233,6 @@ class DStarLitePlanner(BasePlanner):
     def _follow_path(
         self, x: float, y: float, theta: float
     ) -> Tuple[float, float]:
-        """Следование по пути (аналогично A*)."""
         while self.current_waypoint_idx < len(self.path_world):
             wx, wy = self.path_world[self.current_waypoint_idx]
             dist = math.sqrt((x - wx) ** 2 + (y - wy) ** 2)
@@ -281,7 +263,6 @@ class DStarLitePlanner(BasePlanner):
     def _simple_move_to_goal(
         self, x: float, y: float, theta: float
     ) -> Tuple[float, float]:
-        """Простое движение к цели как запасной вариант."""
         gx, gy = self.goal
         desired_theta = math.atan2(gy - y, gx - x)
         angle_diff = (desired_theta - theta + math.pi) % (2 * math.pi) - math.pi
