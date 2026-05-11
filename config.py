@@ -1,9 +1,4 @@
-"""
-Модуль загрузки и валидации конфигурации с использованием Pydantic и YAML.
-"""
-
 from pathlib import Path
-from typing import Optional
 
 import yaml
 from pydantic import BaseModel, Field, validator
@@ -108,7 +103,6 @@ class VisualizationConfig(BaseModel):
 
 
 class Config(BaseModel):
-    """Корневая конфигурация всей системы."""
     environment: EnvironmentConfig = Field(default_factory=EnvironmentConfig)
     robot: RobotConfig = Field(default_factory=RobotConfig)
     maze: MazeConfig = Field(default_factory=MazeConfig)
@@ -122,7 +116,6 @@ class Config(BaseModel):
 
     @property
     def state_dim(self) -> int:
-        """Общая размерность нормализованного вектора состояния: 3+2+3+n^2+4m."""
         n = self.environment.local_grid_size
         m = self.environment.n_dynamic_objects
         return 3 + 2 + 3 + n * n + 4 * m
