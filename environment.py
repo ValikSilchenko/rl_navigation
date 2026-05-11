@@ -1,10 +1,4 @@
-"""
-Среда навигации на основе Gymnasium.
-Моделирует 2D пространство с лабиринтом, динамическими объектами и целевой точкой.
-"""
-
 import math
-import random
 from typing import Any, Dict, Optional, Tuple
 
 import gymnasium as gym
@@ -23,7 +17,7 @@ class NavigationEnv(gym.Env):
     Action: дискретное действие 0..4, соответствующее выбору планировщика.
 
     Управление роботом осуществляется внешним планировщиком через set_velocity().
-    Действие агента (выбор планировщика) передаётся через step().
+    Действие агента передаётся через step().
     """
     metadata = {"render_modes": ["human", "rgb_array"], "render_fps": 10}
 
@@ -33,7 +27,6 @@ class NavigationEnv(gym.Env):
         self.render_mode = render_mode
         self.rng = np.random.default_rng(config.training.seed)
 
-        # Параметры
         self.grid_size = config.environment.grid_size
         self.cell_size = config.environment.cell_size
         self.dt = config.environment.dt
@@ -47,10 +40,8 @@ class NavigationEnv(gym.Env):
         self.accel_max = config.robot.accel_max
         self.robot_radius = config.robot.radius
 
-        # Размер мира в метрах
         self.world_size = self.grid_size * self.cell_size
 
-        # Пространства
         self.state_dim = config.state_dim
         self.observation_space = spaces.Box(
             low=-1.0, high=1.0,
@@ -59,10 +50,8 @@ class NavigationEnv(gym.Env):
         )
         self.action_space = spaces.Discrete(config.mpc.num_actions)
 
-        # Параметры вознаграждения
         self.rw = config.reward
 
-        # Инициализация переменных состояния
         self.grid: Optional[np.ndarray] = None
         self.robot_x: float = 0.0
         self.robot_y: float = 0.0
@@ -78,7 +67,6 @@ class NavigationEnv(gym.Env):
         self.collision: bool = False
         self.goal_reached: bool = False
 
-        # Команды скорости от планировщика
         self._cmd_v: float = 0.0
         self._cmd_omega: float = 0.0
 
@@ -91,10 +79,8 @@ class NavigationEnv(gym.Env):
         if seed is not None:
             self.rng = np.random.default_rng(seed)
 
-        # Безопасное расстояние: 20 % от радиуса робота
         safety_distance = self.config.environment.robot_safety_dist
 
-        # Генерация лабиринта
         self.grid = generate_maze(
             grid_size=self.grid_size,
             cell_size=self.cell_size,
@@ -106,7 +92,6 @@ class NavigationEnv(gym.Env):
             rng=self.rng,
         )
 
-        # Выбор безопасных позиций для робота, цели и динамических объектов
         num_needed = 2 + self.m
         positions = find_free_positions(
             grid=self.grid,
@@ -130,7 +115,6 @@ class NavigationEnv(gym.Env):
         self.goal_x = (goal_cell[1] + 0.5) * self.cell_size
         self.goal_y = (goal_cell[0] + 0.5) * self.cell_size
 
-        # Динамические объекты
         self.dynamic_objects = []
         for i in range(self.m):
             if i + 2 < len(positions):
@@ -164,7 +148,6 @@ class NavigationEnv(gym.Env):
         return obs, info
 
     def set_velocity(self, v: float, omega: float):
-        """Установка команды скорости от планировщика."""
         self._cmd_v = np.clip(v, -self.v_max, self.v_max)
         self._cmd_omega = np.clip(omega, -self.omega_max, self.omega_max)
 
@@ -179,7 +162,6 @@ class NavigationEnv(gym.Env):
             obs = self._get_observation()
             return obs, 0.0, True, False, self._get_info()
 
-        # Ограничение ускорения
         target_v = self._cmd_v
         target_omega = self._cmd_omega
 
@@ -192,31 +174,24 @@ class NavigationEnv(gym.Env):
                          self.config.robot.alpha_max * self.dt)
         self.robot_omega += domega
 
-        # Обновление позиции робота (кинематика дифф. привода)
         self.robot_theta += self.robot_omega * self.dt
-        # Нормализация угла в [-pi, pi]
         self.robot_theta = (self.robot_theta + math.pi) % (2 * math.pi) - math.pi
 
         self.robot_x += self.robot_v * math.cos(self.robot_theta) * self.dt
         self.robot_y += self.robot_v * math.sin(self.robot_theta) * self.dt
 
-        # Обновление динамических объектов
         self._update_dynamic_objects()
 
-        # Проверка столкновений
         self.collision = self._check_collision()
 
-        # Проверка достижения цели
         d_goal = math.sqrt(
             (self.robot_x - self.goal_x) ** 2 +
             (self.robot_y - self.goal_y) ** 2
         )
         self.goal_reached = d_goal < self.goal_radius
 
-        # Вычисление вознаграждения
-        reward = self._compute_reward(action, d_goal)
+        reward = self._compute_reward(action)
 
-        # Обновление счётчика
         self.step_count += 1
         truncated = self.step_count >= self.max_steps
         terminated = self.collision or self.goal_reached
@@ -230,23 +205,18 @@ class NavigationEnv(gym.Env):
         return obs, reward, terminated, truncated, info
 
     def _update_dynamic_objects(self):
-        """Обновляет позиции динамических объектов с отражением от стен."""
         for obj in self.dynamic_objects:
             new_x = obj["x"] + obj["vx"] * self.dt
             new_y = obj["y"] + obj["vy"] * self.dt
 
-            # Преобразование в координаты сетки
             gc = int(new_x / self.cell_size)
             gr = int(new_y / self.cell_size)
 
-            # Если новая позиция в стене или за границей — отражаем
             if (gc < 0 or gc >= self.grid_size or
                     gr < 0 or gr >= self.grid_size or
                     self.grid[gr, gc] == 1):
-                # Отражение: меняем направление
                 obj["vx"] *= -1
                 obj["vy"] *= -1
-                # Случайное небольшое возмущение
                 angle_pert = self.rng.uniform(-0.3, 0.3)
                 speed = math.sqrt(obj["vx"] ** 2 + obj["vy"] ** 2)
                 angle = math.atan2(obj["vy"], obj["vx"]) + angle_pert
@@ -257,16 +227,12 @@ class NavigationEnv(gym.Env):
                 obj["y"] = new_y
 
     def _check_collision(self) -> bool:
-        """Проверяет столкновение робота со стенами и статическими препятствиями."""
-        # Проверка границ мира
         if (self.robot_x < self.robot_radius or
                 self.robot_x >= self.world_size - self.robot_radius or
                 self.robot_y < self.robot_radius or
                 self.robot_y >= self.world_size - self.robot_radius):
             return True
 
-        # Проверка столкновения со стенами/препятствиями
-        # Проверяем ячейки вокруг робота
         r_cells = int(math.ceil(self.robot_radius / self.cell_size)) + 1
         gc = int(self.robot_x / self.cell_size)
         gr = int(self.robot_y / self.cell_size)
@@ -275,11 +241,9 @@ class NavigationEnv(gym.Env):
             for dc in range(-r_cells, r_cells + 1):
                 nr, nc = gr + dr, gc + dc
                 if 0 <= nr < self.grid_size and 0 <= nc < self.grid_size:
-                    if self.grid[nr, nc] in (1, 2):  # Стена или статическое препятствие
-                        # Центр ячейки
+                    if self.grid[nr, nc] in (1, 2):
                         cx = (nc + 0.5) * self.cell_size
                         cy = (nr + 0.5) * self.cell_size
-                        # Расстояние от робота до центра ячейки
                         dist = math.sqrt(
                             (self.robot_x - cx) ** 2 +
                             (self.robot_y - cy) ** 2
@@ -287,19 +251,17 @@ class NavigationEnv(gym.Env):
                         if dist < self.robot_radius + self.cell_size * 0.5:
                             return True
 
-        # Столкновение с динамическими объектами
         for obj in self.dynamic_objects:
             dist = math.sqrt(
                 (self.robot_x - obj["x"]) ** 2 +
                 (self.robot_y - obj["y"]) ** 2
             )
-            if dist < self.robot_radius * 2:  # Предполагаем аналогичный радиус
+            if dist < self.robot_radius * 2:
                 return True
 
         return False
 
-    def _compute_reward(self, action: int, d_goal: float) -> float:
-        """Вычисляет вознаграждение R(s, a)."""
+    def _compute_reward(self, action: int) -> float:
         r_goal = 1.0 if self.goal_reached else 0.0
         r_coll = -1.0 if self.collision else 0.0
         r_time = -self.rw.lambda_time * self.dt
@@ -321,18 +283,15 @@ class NavigationEnv(gym.Env):
         obs = np.zeros(self.state_dim, dtype=np.float32)
         idx = 0
 
-        # Положение робота (нормализовано)
         obs[idx] = self.robot_x / self.d_max
         obs[idx + 1] = self.robot_y / self.d_max
         obs[idx + 2] = self.robot_theta / math.pi
         idx += 3
 
-        # Скорость робота
         obs[idx] = self.robot_v / self.v_max if self.v_max > 0 else 0.0
         obs[idx + 1] = self.robot_omega / self.omega_max if self.omega_max > 0 else 0.0
         idx += 2
 
-        # Относительное положение цели
         dx_goal = self.goal_x - self.robot_x
         dy_goal = self.goal_y - self.robot_y
         d_goal = math.sqrt(dx_goal ** 2 + dy_goal ** 2)
@@ -341,7 +300,6 @@ class NavigationEnv(gym.Env):
         obs[idx + 2] = d_goal / self.d_max
         idx += 3
 
-        # Локальная сетка занятости n×n
         half_n = self.n // 2
         gc = int(self.robot_x / self.cell_size)
         gr = int(self.robot_y / self.cell_size)
@@ -357,14 +315,12 @@ class NavigationEnv(gym.Env):
                     else:
                         local_grid[li, lj] = 0.0
                 else:
-                    local_grid[li, lj] = 1.0  # За границей — стена
+                    local_grid[li, lj] = 1.0
 
-        # Нормализация сетки: 0 -> -1, 1 -> +1
         local_grid_norm = local_grid * 2.0 - 1.0
         obs[idx:idx + self.n * self.n] = local_grid_norm.flatten()
         idx += self.n * self.n
 
-        # Динамические объекты
         for i in range(self.m):
             if i < len(self.dynamic_objects):
                 obj = self.dynamic_objects[i]
@@ -376,7 +332,6 @@ class NavigationEnv(gym.Env):
                 obs[idx:idx + 4] = 0.0
             idx += 4
 
-        # Клипирование
         obs = np.clip(obs, -1.0, 1.0)
         return obs
 
@@ -394,15 +349,13 @@ class NavigationEnv(gym.Env):
         }
 
     def get_static_map(self) -> np.ndarray:
-        """Возвращает копию статической карты."""
         return self.grid.copy()
 
     def get_goal(self) -> Tuple[float, float]:
-        """Возвращает координаты цели."""
         return (self.goal_x, self.goal_y)
 
     def get_robot_state_raw(self) -> Dict[str, Any]:
-        """Возвращает ненормализованное состояние робота для планировщиков."""
+        """Возвращает ненормализованный вектор состояния."""
         return {
             "x": self.robot_x,
             "y": self.robot_y,
@@ -414,33 +367,27 @@ class NavigationEnv(gym.Env):
         }
 
     def get_robot_limits(self) -> Dict[str, float]:
-        """Возвращает ограничения робота."""
         return {
             "v_max": self.v_max,
             "omega_max": self.omega_max,
             "accel_max": self.accel_max,
             "alpha_max": self.config.robot.alpha_max,
             "radius": self.robot_radius,
+            "safety_distance": self.config.environment.robot_safety_dist,
             "dt": self.dt,
             "cell_size": self.cell_size,
         }
 
     def render(self):
-        """Базовый рендер — возвращает RGB-массив карты."""
         if self.grid is None:
             return None
 
-        # Создаём цветное изображение
         img = np.zeros((self.grid_size, self.grid_size, 3), dtype=np.uint8)
 
-        # Стены — серые
         img[self.grid == 1] = [128, 128, 128]
-        # Статические препятствия — тёмно-красные
         img[self.grid == 2] = [139, 69, 19]
-        # Свободное пространство — белое
         img[self.grid == 0] = [255, 255, 255]
 
-        # Робот — синий
         gr = int(self.robot_y / self.cell_size)
         gc = int(self.robot_x / self.cell_size)
         if 0 <= gr < self.grid_size and 0 <= gc < self.grid_size:
@@ -451,7 +398,6 @@ class NavigationEnv(gym.Env):
                             0 <= gc + dc < self.grid_size):
                         img[gr + dr, gc + dc] = [0, 0, 255]
 
-        # Цель — зелёная
         ggr = int(self.goal_y / self.cell_size)
         ggc = int(self.goal_x / self.cell_size)
         if 0 <= ggr < self.grid_size and 0 <= ggc < self.grid_size:
@@ -461,7 +407,6 @@ class NavigationEnv(gym.Env):
                             0 <= ggc + dc < self.grid_size):
                         img[ggr + dr, ggc + dc] = [0, 255, 0]
 
-        # Динамические объекты — красные
         for obj in self.dynamic_objects:
             ogr = int(obj["y"] / self.cell_size)
             ogc = int(obj["x"] / self.cell_size)
