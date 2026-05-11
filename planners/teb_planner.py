@@ -1,9 +1,3 @@
-"""
-Планировщик TEB (Timed Elastic Band) — локальная оптимизация траектории.
-Упрощённая реализация: создаёт начальную траекторию к цели и
-итеративно оптимизирует её с учётом препятствий, кинематики и времени.
-"""
-
 import math
 from typing import Dict, List, Optional, Tuple
 
@@ -13,16 +7,6 @@ from .base_planner import BasePlanner
 
 
 class TEBPlanner(BasePlanner):
-    """
-    Timed Elastic Band планировщик.
-    Оптимизирует траекторию как набор временных поз,
-    минимизируя функционал, учитывающий:
-    - расстояние до препятствий
-    - кинематические ограничения
-    - время прохождения
-    - гладкость траектории
-    """
-
     def __init__(
         self,
         static_map: np.ndarray,
@@ -43,18 +27,16 @@ class TEBPlanner(BasePlanner):
         self.world_w = cols * self.cell_size
         self.world_h = rows * self.cell_size
 
-        # Параметры TEB
-        self.num_poses = 15             # Число промежуточных поз
-        self.optimization_iters = 30    # Число итераций оптимизации
-        self.lr = 0.05                  # Шаг оптимизации
+        self.num_poses = 15
+        self.optimization_iters = 30
+        self.lr = 0.05
 
-        # Веса
         self.w_obstacle = 5.0
         self.w_kinematics = 2.0
         self.w_time = 0.5
         self.w_smooth = 1.0
 
-        self.band: Optional[np.ndarray] = None  # (num_poses, 3): x, y, theta
+        self.band: Optional[np.ndarray] = None
         self.time_diffs: Optional[np.ndarray] = None
         self.current_pose_idx: int = 0
 
@@ -86,7 +68,6 @@ class TEBPlanner(BasePlanner):
         self, x: float, y: float, theta: float,
         gx: float, gy: float,
     ):
-        """Инициализирует elastic band как прямую линию от робота до цели."""
         self.band = np.zeros((self.num_poses, 3))
         for i in range(self.num_poses):
             t = i / max(1, self.num_poses - 1)
@@ -96,7 +77,6 @@ class TEBPlanner(BasePlanner):
                 math.atan2(gy - y, gx - x) - theta
             )
 
-        # Время между позами
         total_dist = math.sqrt((gx - x)**2 + (gy - y)**2)
         dt_per_segment = max(
             self.dt,
@@ -105,22 +85,19 @@ class TEBPlanner(BasePlanner):
         self.time_diffs = np.full(self.num_poses - 1, dt_per_segment)
 
     def _optimize_band(self):
-        """Оптимизирует elastic band градиентным спуском."""
         if self.band is None:
             return
 
         for iteration in range(self.optimization_iters):
             gradients = np.zeros_like(self.band)
 
-            for i in range(1, self.num_poses - 1):  # Не двигаем начало и конец
+            for i in range(1, self.num_poses - 1):
                 px, py, ptheta = self.band[i]
 
-                # 1. Градиент от препятствий (отталкивание)
                 obs_grad = self._obstacle_gradient(px, py)
                 gradients[i, 0] += self.w_obstacle * obs_grad[0]
                 gradients[i, 1] += self.w_obstacle * obs_grad[1]
 
-                # 2. Гладкость: минимизируем отклонение от линии между соседями
                 prev = self.band[i - 1]
                 next_ = self.band[i + 1]
                 midpoint_x = (prev[0] + next_[0]) / 2
@@ -128,7 +105,6 @@ class TEBPlanner(BasePlanner):
                 gradients[i, 0] += self.w_smooth * (midpoint_x - px)
                 gradients[i, 1] += self.w_smooth * (midpoint_y - py)
 
-                # 3. Кинематические ограничения
                 if i > 0:
                     dx = px - prev[0]
                     dy = py - prev[1]
@@ -136,15 +112,12 @@ class TEBPlanner(BasePlanner):
                     dt_seg = self.time_diffs[i - 1]
                     speed = dist / max(dt_seg, 1e-6)
                     if speed > self.v_max:
-                        # Сжимаем к предыдущей
                         excess = (speed - self.v_max) / speed
                         gradients[i, 0] -= self.w_kinematics * excess * dx
                         gradients[i, 1] -= self.w_kinematics * excess * dy
 
-            # Применяем градиенты
             self.band[1:-1] += self.lr * gradients[1:-1]
 
-            # Ограничиваем позиции внутри карты
             self.band[:, 0] = np.clip(
                 self.band[:, 0], self.cell_size, self.world_w - self.cell_size
             )
@@ -153,7 +126,6 @@ class TEBPlanner(BasePlanner):
             )
 
     def _obstacle_gradient(self, x: float, y: float) -> Tuple[float, float]:
-        """Вычисляет градиент отталкивания от препятствий."""
         gc = int(x / self.cell_size)
         gr = int(y / self.cell_size)
         rows, cols = self.obstacle_map.shape
@@ -174,7 +146,6 @@ class TEBPlanner(BasePlanner):
                         safe_dist = self.robot_radius + self.cell_size
 
                         if dist < safe_dist and dist > 1e-6:
-                            # Отталкивающая сила, пропорциональная 1/dist^2
                             force = (safe_dist - dist) / (dist * dist)
                             grad_x += force * dx / dist
                             grad_y += force * dy / dist
@@ -184,8 +155,6 @@ class TEBPlanner(BasePlanner):
     def _extract_command(
         self, x: float, y: float, theta: float
     ) -> Tuple[float, float]:
-        """Извлекает команду (v, omega) из текущей позы band."""
-        # Ищем ближайшую позу
         tolerance = self.cell_size * 1.5
         while self.current_pose_idx < self.num_poses - 1:
             bx, by = self.band[self.current_pose_idx, :2]
@@ -198,7 +167,6 @@ class TEBPlanner(BasePlanner):
         if self.current_pose_idx >= self.num_poses - 1:
             return (0.0, 0.0)
 
-        # Целевая поза
         target_x = self.band[self.current_pose_idx, 0]
         target_y = self.band[self.current_pose_idx, 1]
 
